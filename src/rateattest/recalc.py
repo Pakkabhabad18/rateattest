@@ -48,7 +48,7 @@ class Unverifiable:
     rule_version_id: str | None = None
 
 
-class _Stop(Exception):
+class PriceError(Exception):
     def __init__(self, reason_code: str, missing: list[str]):
         self.reason_code, self.missing = reason_code, missing
 
@@ -60,7 +60,7 @@ def _fmt(x: Decimal | None) -> str:
 def _value(attrs: dict[str, str | None], name: str) -> str:
     v = attrs.get(name)
     if v is None or v == "":
-        raise _Stop("missing_attribute", [name])
+        raise PriceError("missing_attribute", [name])
     return v
 
 
@@ -69,20 +69,28 @@ def _number(attrs: dict[str, str | None], name: str) -> Decimal:
     try:
         return to_decimal(raw)
     except MoneyError:
-        raise _Stop("invalid_attribute", [f"{name}={raw!r} is not a number"]) from None
+        raise PriceError("invalid_attribute", [f"{name}={raw!r} is not a number"]) from None
 
 
 def _holds(conditions: list[Condition], attrs: dict[str, str | None]) -> bool:
     return all(_value(attrs, c.attribute) in c.any_of for c in conditions)
 
 
-def price(rule_version_id: str, steps: list, attributes: dict[str, str | None]) -> tuple[Decimal, list[TraceStep]]:
-    """Run the rating steps in order. Raises _Stop if an input is missing or invalid."""
+def price(
+    rule_version_id: str, steps: list, attributes: dict[str, str | None], *, with_trace: bool = True
+) -> tuple[Decimal, list[TraceStep]]:
+    """Run the rating steps in order. Raises PriceError if an input is missing or invalid.
+
+    with_trace=False skips building the trace (used when the investigator re-prices thousands of
+    transactions under alternative hypotheses).
+    """
     attrs = dict(attributes)
     trace: list[TraceStep] = []
     p: Decimal | None = None
 
     def record(i: int, op: str, label: str, description: str, before, after, **inputs: str) -> None:
+        if not with_trace:
+            return
         trace.append(
             TraceStep(
                 step_no=len(trace) + 1,
@@ -100,7 +108,7 @@ def price(rule_version_id: str, steps: list, attributes: dict[str, str | None]) 
             x = _number(attrs, step.source_attribute)
             band = next((b for b in step.bands if b.lower <= x <= b.upper), None)
             if band is None:
-                raise _Stop("invalid_attribute", [f"{step.source_attribute}={x} is outside the filed bands"])
+                raise PriceError("invalid_attribute", [f"{step.source_attribute}={x} is outside the filed bands"])
             attrs[step.target_attribute] = band.label
             record(i, step.op, f"derive_band:{step.target_attribute}",
                    f"{step.source_attribute} {x} falls in band '{band.label}' ({band.lower} to {band.upper})",
@@ -110,13 +118,13 @@ def price(rule_version_id: str, steps: list, attributes: dict[str, str | None]) 
             keys = [_value(attrs, d) for d in step.dimensions]
             row = next((r for r in step.rows if r.keys == keys), None)
             if row is None:
-                raise _Stop("invalid_attribute",
+                raise PriceError("invalid_attribute",
                             [f"no filed rate for {dict(zip(step.dimensions, keys))}"])
             where = ", ".join(f"{d}={k}" for d, k in zip(step.dimensions, keys))
             if step.exposure_attribute:
                 exposure = _number(attrs, step.exposure_attribute)
                 if exposure <= 0:
-                    raise _Stop("invalid_attribute", [f"{step.exposure_attribute}={exposure} must be positive"])
+                    raise PriceError("invalid_attribute", [f"{step.exposure_attribute}={exposure} must be positive"])
                 p = row.rate * exposure / step.per_units
                 desc = (f"Base rate {row.rate} per {_fmt(step.per_units)} x {step.exposure_attribute} "
                         f"{_fmt(exposure)} = {_fmt(p)} ({where})")
@@ -128,7 +136,7 @@ def price(rule_version_id: str, steps: list, attributes: dict[str, str | None]) 
         elif isinstance(step, FactorStep):
             key = _value(attrs, step.attribute)
             if key not in step.values:
-                raise _Stop("invalid_attribute", [f"{step.attribute}={key!r} has no filed factor"])
+                raise PriceError("invalid_attribute", [f"{step.attribute}={key!r} has no filed factor"])
             f = step.values[key]
             before, p = p, p * f
             record(i, step.op, f"factor:{step.name}", f"x {f} for {step.attribute}={key}", before, p,
@@ -186,7 +194,7 @@ def recalculate(
 
     try:
         premium, steps = price(rv.rule_version_id, rv.steps, txn.attributes)
-    except _Stop as stop:
+    except PriceError as stop:
         return Unverifiable(stop.reason_code, stop.missing, rv.rule_version_id)
 
     if txn.txn_type == TxnType.CANCELLATION:
