@@ -4,7 +4,13 @@ On first start the app generates the synthetic insurer data (seeded, about 1 s),
 drafts, and prepares a ready-run workspace with the live engine. Every visitor then gets a private copy
 of that workspace, so one person's sign-offs, case actions or tampering never affect another's.
 
-The AI (Sarvam, Gemini fallback) is called live: keys come from Streamlit secrets or .env.
+The AI (Sarvam, Gemini fallback) is called live: keys come from Streamlit secrets or .env on a server.
+
+Two ways to host the same file:
+  * a Python server (streamlit run streamlit_app.py);
+  * the visitor's browser (stlite on GitHub Pages, built by tools/build_web.py). There the whole
+    engine runs in the browser, and AI calls go through our Cloudflare Worker, which holds the keys;
+    web_config.json names the Worker.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))  # hosted: run straight from the repo without installing the package
 BASE = Path(tempfile.gettempdir()) / "rateattest_base"
 AI_CALLS_PER_SESSION = 12
+IN_BROWSER = sys.platform == "emscripten"
 
 st.set_page_config(page_title="RateAttest", page_icon="✅", layout="wide")
 
@@ -39,13 +46,16 @@ try:
 except Exception:  # no secrets file locally
     pass
 os.environ.setdefault("RATEATTEST_KEYS", str(BASE / "keys"))
+if (ROOT / "web_config.json").exists():  # browser build: where the AI proxy lives (no keys in the page)
+    for k, v in json.loads((ROOT / "web_config.json").read_text()).items():
+        os.environ.setdefault(k, str(v))
 
 from insurer_sim.generate import generate  # noqa: E402  (the fake insurer; RateAttest never imports it)
 from rateattest import db  # noqa: E402
 from rateattest.cases import TRANSITIONS, CaseError, CaseManager  # noqa: E402
 from rateattest.evidence import EvidenceLog, verify_evidence  # noqa: E402
 from rateattest.ingest import load_export  # noqa: E402
-from rateattest.llm import LLM, LLMError, usage_summary  # noqa: E402
+from rateattest.llm import LLM, LLMError, proxy_usage, usage_summary  # noqa: E402
 from rateattest.narrate import letter_for_policy, summarise_case  # noqa: E402
 from rateattest.rulebook import load_rulebook  # noqa: E402
 from rateattest.run import investigate_run, run_check, sign_off_all  # noqa: E402
@@ -63,7 +73,8 @@ RUN_ID = "R-DEMO"
 # --------------------------------------------------------------------------- workspace
 
 
-@st.cache_resource(show_spinner="Preparing the demo: generating insurer data and running the engine (about 15 s, once)")
+@st.cache_resource(show_spinner="Preparing the demo: generating insurer data and running the engine on 30,481 "
+                                "transactions (about 15 s, once)")
 def base_workspace() -> dict:
     """Built once per server: synthetic data, a drafts-only DB, and a ready-run DB."""
     BASE.mkdir(parents=True, exist_ok=True)
@@ -557,7 +568,15 @@ def page_ai_usage(conn):
     llm = LLM(uconn)
     st.write("Configured providers:", ", ".join(llm.available) or "none")
     st.write(f"AI calls used in this browser session: {st.session_state.get('ai_calls', 0)} / {AI_CALLS_PER_SESSION}")
-    st.caption("All visitors on this server combined:")
+    if llm.proxy:
+        st.caption("All visitors combined, counted by the AI proxy:")
+        try:
+            st.json(proxy_usage(llm.proxy), expanded=True)
+        except LLMError as exc:
+            st.warning(f"Could not reach the AI proxy: {exc}")
+        st.caption("Calls from this browser:")
+    else:
+        st.caption("All visitors on this server combined:")
     st.dataframe(usage_summary(uconn), hide_index=True)
     st.dataframe([dict(r) for r in uconn.execute("SELECT at, provider, model, purpose, prompt_tokens, completion_tokens, "
                                                 "seconds, ok, error FROM llm_usage ORDER BY id DESC LIMIT 50")],
