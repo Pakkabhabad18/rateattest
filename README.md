@@ -18,8 +18,8 @@ approved rules and gives each transaction one of three results: **Verified**, **
 | 1 | Project foundation and data model | done |
 | 2 | Synthetic data (Book A loan-linked, Book B motor) and Rule Book | done |
 | 3 | Independent Recalculation Engine | done |
-| 4 | Three-way classification | next |
-| 5 | Investigation and historical impact | planned |
+| 4 | Three-way classification | done |
+| 5 | Investigation and historical impact | next |
 | 6 | Remediation cases and verification | planned |
 | 7 | Evidence chain and verification tool | planned |
 | 8 | AI Source Reader and Streamlit UI | planned |
@@ -31,6 +31,8 @@ Needs [uv](https://docs.astral.sh/uv/) and Python 3.12.
 ```bash
 uv sync
 uv run python -m insurer_sim.generate   # writes data/exports/ and answer_key/ (seed 2026)
+uv run python -m rateattest.run --sign-off-as yourname data/exports/*.csv
+uv run python -m scoring.score          # compares the latest run with the answer key
 uv run pytest
 ```
 
@@ -44,6 +46,9 @@ src/rateattest/     the product (never imports insurer_sim)
   rulebook.py       load, line up, select by date, sign off and hash rule versions
   ingest.py         read a CSV export into transactions (csv module: values stay exact strings)
   recalc.py         independent recalculation engine: expected premium + step-by-step trace
+  classify.py       Verified / Discrepancy / Unable to Verify, with tolerance and Explanation Search
+  run.py            run a verification over export files and store results
+scoring/            score a run against the hidden answer key (the only reader of answer_key/)
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
 data/sources/       approved source documents as PDF (Step 8)
@@ -113,3 +118,14 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
 2. `tests/test_engine_crosscheck.py`: the simulated insurer prices with its own separately written code.
    On all ~31,000 generated transactions the engine gives the same approved premium, and it refuses
    exactly the transactions the answer key marks as Unable to Verify.
+
+## Current score (seed 2026, all three exports, 31,084 transactions)
+
+| Metric | Result |
+|---|---|
+| Coverage | 31,084 / 31,084 |
+| Planted errors found | 9,914 / 9,914 |
+| False flags (look-alikes 5-8, and overall) | 0 |
+| Unable to Verify correct, naming the right gap | 295 / 295, none elsewhere |
+| Expected premium exact | 30,789 / 30,789 |
+| Documented discretion explained | 151 / 151 |

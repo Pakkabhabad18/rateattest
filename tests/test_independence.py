@@ -8,7 +8,7 @@ import ast
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "rateattest"
-FORBIDDEN_MODULES = {"insurer_sim"}
+FORBIDDEN_MODULES = {"insurer_sim", "scoring"}
 FORBIDDEN_STRINGS = ("insurer_sim", "production_config", "answer_key")
 
 
