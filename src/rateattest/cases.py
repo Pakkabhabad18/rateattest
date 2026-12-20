@@ -94,7 +94,8 @@ def finding_to_dict(f: Finding) -> dict:
         "case_key": f.case_key, "product_id": f.product_id, "pattern": f.pattern,
         "details": dict(f.details), "transaction_ids": f.transaction_ids, "reproduced": f.reproduced,
         "segment": [{"column": c.column, "values": list(c.values) if c.values is not None else None,
-                     "start": c.start.isoformat() if c.start else None, "end": c.end.isoformat() if c.end else None}
+                     "start": c.start.isoformat() if c.start else None, "end": c.end.isoformat() if c.end else None,
+                     "low": None if c.low is None else str(c.low), "high": None if c.high is None else str(c.high)}
                     for c in f.segment],
         "segment_precision": f.segment_precision, "onset": f.onset.isoformat() if f.onset else None,
         "policies": f.policies, "headline": f.headline(), "segment_text": f.segment_text(),
@@ -104,7 +105,9 @@ def finding_to_dict(f: Finding) -> dict:
 def segment_from_dict(d: dict) -> list[Condition]:
     return [Condition(c["column"], tuple(c["values"]) if c["values"] is not None else None,
                       date.fromisoformat(c["start"]) if c["start"] else None,
-                      date.fromisoformat(c["end"]) if c["end"] else None) for c in d["segment"]]
+                      date.fromisoformat(c["end"]) if c["end"] else None,
+                      Decimal(c["low"]) if c.get("low") is not None else None,
+                      Decimal(c["high"]) if c.get("high") is not None else None) for c in d["segment"]]
 
 
 def worksheet_lines(e: Exposure) -> list[dict]:

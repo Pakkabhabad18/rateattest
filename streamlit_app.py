@@ -488,14 +488,17 @@ def page_cases(conn):
     if case.worksheet:
         ws = case.worksheet
         st.subheader("Refund worksheet")
-        c = st.columns(4)
+        c = st.columns(5)
         c[0].metric("Policies", f"{ws['policies']:,}")
         c[1].metric("Refund", money(ws["total_refund"]))
-        c[2].metric("Prepared by", ws["prepared_by"])
-        c[3].metric("Worksheet hash", case.worksheet_hash[:12])
+        c[2].metric(f"Interest ({Decimal(ws.get('interest_rate') or 0) * 100:g}% a year)",
+                    money(ws.get("total_interest") or 0))
+        c[3].metric("Prepared by", ws["prepared_by"])
+        c[4].metric("Worksheet hash", case.worksheet_hash[:12])
         st.dataframe(ws["rows"][:200], hide_index=True, use_container_width=True)
         st.caption(f"Undercharges found but never billed: {ws['undercharges_not_billed']}. "
-                   f"Unable to Verify in this segment (at stake, not owed): {ws['unable_to_verify_at_stake']}.")
+                   f"Unable to Verify in this segment (at stake, not owed): {ws['unable_to_verify_at_stake']['count']:,} "
+                   f"transactions, premium {money(ws['unable_to_verify_at_stake']['premium'])}.")
         if case.state not in ("remediation_prepared", "cause_confirmed", "under_review", "detected"):
             path = Path(st.session_state.db_path).parent / f"{cid}_refunds.csv"
             try:

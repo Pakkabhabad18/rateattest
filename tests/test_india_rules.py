@@ -88,3 +88,24 @@ def test_investigator_names_the_missing_cap(book):
 def test_blocking_rule_names_the_irdai_cap(book):
     r = _c(book, health(62, 32800, 45900))
     assert "IRDAI/HLT/CIR/MISC/27/1/2025" in r.blocking_rule and "36080" in r.blocking_rule
+
+
+def test_senior_cap_case_runs_end_to_end_with_interest(main_run):
+    """Open the cap case, prepare the worksheet with 9% interest, approve it as a second person."""
+    from rateattest.cases import CaseManager
+    from rateattest import db
+    from rateattest.run import investigate_run
+
+    conn, _, _ = main_run
+    cm = CaseManager(conn)
+    finding = next(f for f, _ in investigate_run(conn, "R-MAIN") if f.pattern == "cap_not_applied")
+    assert "age from 60 to" in finding.segment_text()
+    case = cm.open_case("R-MAIN", finding)
+    cm.start_review(case.case_id, "ravi")
+    cm.confirm_cause(case.case_id, "ravi")
+    results = db.load_results(conn, "R-MAIN")
+    case = cm.prepare_remediation(case.case_id, "ravi", db.load_transactions(conn), results,
+                                  db.load_rule_versions(conn), Decimal("0.09"), date(2026, 12, 31))
+    ws = case.worksheet
+    assert ws["total_refund"] == "24586370" and Decimal(ws["total_interest"]) > 0
+    assert cm.approve_remediation(case.case_id, "meera").state == "remediation_approved"
