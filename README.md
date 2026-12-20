@@ -22,7 +22,7 @@ approved rules and gives each transaction one of three results: **Verified**, **
 | 5 | Investigation and historical impact | done |
 | 6 | Remediation cases and verification | done |
 | 7 | Evidence chain and verification tool | done |
-| 8 | AI Source Reader and Streamlit UI | next |
+| 8 | AI Source Reader and Streamlit UI | done (live AI test pending keys) |
 
 ## Run it
 
@@ -54,6 +54,10 @@ src/rateattest/     the product (never imports insurer_sim)
   cases.py          case state machine, maker-checker approval, refund worksheet and file
   verify.py         forward check after a fix, refund-paid reconciliation
   evidence.py       append-only SHA-256 hash chain, Ed25519 signatures, verification tool
+  llm.py            Sarvam (primary) and Gemini (fallback) client, usage log
+  source_reader.py  AI Source Reader: PDF -> draft rule version, worked-example check, accuracy
+  narrate.py        AI case summaries and letters, rejected if any number was not computed by code
+streamlit_app.py    the hosted prototype
 scoring/            score a run against the hidden answer key (the only reader of answer_key/)
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
@@ -161,3 +165,31 @@ hash-chained log. Approvals, dismissals, closures, rule sign-offs and run attest
 with Ed25519 keys (one per person; public keys are written into the chain). `python -m rateattest.evidence`
 re-checks everything. In the tests, changing one stored result, one trace, one evidence record or one
 signature is reported at the exact record.
+
+## Try the prototype
+
+```
+cp .env.example .env        # add SARVAM_API_KEY and/or GEMINI_API_KEY
+uv run streamlit run streamlit_app.py
+```
+
+On first start the app generates the synthetic data and runs the engine (about 15 s). Each browser session
+then gets its own private copy, so sign-offs, case actions and tamper tests never affect other visitors.
+
+**Hosting (Streamlit Community Cloud):** New app -> this repo, branch `main`, file `streamlit_app.py`,
+Python 3.12. In *Advanced settings -> Secrets* add:
+
+```
+SARVAM_API_KEY = "..."
+GEMINI_API_KEY = "..."
+```
+
+Keys never go in the repo. Live AI calls are capped at 12 per browser session and logged on the AI usage page.
+
+### What the AI does and does not do
+
+The AI reads approved rate documents into **draft** rules and writes case summaries and letter drafts.
+It never calculates a premium, refund or interest, and never approves anything. Every draft rule is checked
+by pricing the document's own worked example with the engine and compared cell by cell with the signed-off
+Rule Book, and a person must sign it off. Any AI text containing a number the code did not compute is
+rejected and a plain template is used instead.
