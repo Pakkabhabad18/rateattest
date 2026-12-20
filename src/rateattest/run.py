@@ -19,6 +19,7 @@ from pathlib import Path
 
 from rateattest import ENGINE_VERSION, db
 from rateattest.classify import classify
+from rateattest.evidence import EvidenceLog
 from rateattest.exposure import Exposure, compute_exposure, unable_in_segment
 from rateattest.investigate import Finding, investigate
 from rateattest.ingest import file_sha256, load_export
@@ -72,8 +73,16 @@ def run_check(conn, export_paths: list[Path], run_id: str | None = None) -> RunS
         if trace is not None:
             traces.append((run_id, trace))
     db.save_run_outputs(conn, results, traces)
-    return RunSummary(run_id, len(txns), dict(Counter(r.result.value for r in results)),
-                      dict(Counter(r.reason_code for r in results)))
+    summary = RunSummary(run_id, len(txns), dict(Counter(r.result.value for r in results)),
+                         dict(Counter(r.reason_code for r in results)))
+    # Evidence: vouch for every result and trace, then a signed attestation report for the run
+    log = EvidenceLog(conn)
+    log.sync()
+    log.append_report(f"attestation/{run_id}", {
+        "run_id": run_id, "engine_version": ENGINE_VERSION, "rulebook_hash": rb_hash, "input_hash": input_hash,
+        "exports": [Path(p).name for p in export_paths], "transactions": summary.total,
+        "results": summary.counts, "coverage": f"{summary.coverage:.4f}"}, signer="rateattest")
+    return summary
 
 
 def investigate_run(conn, run_id: str) -> list[tuple[Finding, Exposure]]:

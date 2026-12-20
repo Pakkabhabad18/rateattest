@@ -103,6 +103,14 @@ def txn() -> Transaction:
 TODAY = date(2026, 12, 20)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _signing_keys_in_temp(tmp_path_factory):
+    """Tests never write signing keys into the project folder."""
+    import os
+
+    os.environ["RATEATTEST_KEYS"] = str(tmp_path_factory.mktemp("keys"))
+
+
 @pytest.fixture(scope="session")
 def full_run(tmp_path_factory):
     """Generate the books, sign off the Rule Book and run a full verification once per test session."""

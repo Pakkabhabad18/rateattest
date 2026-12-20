@@ -22,6 +22,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from rateattest.evidence import EvidenceLog
 from rateattest.exposure import Exposure, compute_exposure, unable_in_segment
 from rateattest.investigate import Condition, Finding
 from rateattest.schemas import ClassificationResult, RuleVersion, Transaction
@@ -142,10 +143,14 @@ class Case:
 
 
 class CaseManager:
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, evidence: EvidenceLog | None = None):
         self.conn = conn
         conn.executescript(CASE_SCHEMA)
         conn.commit()
+        self.evidence = evidence or EvidenceLog(conn)
+
+    def _vouch(self) -> None:
+        self.evidence.sync()
 
     # ---------------------------------------------------------------- reading
 
@@ -187,6 +192,7 @@ class CaseManager:
             sets = ", ".join(f"{k} = ?" for k in ["state", *updates])
             self.conn.execute(f"UPDATE cases SET {sets} WHERE case_id = ?", (to_state, *updates.values(), case_id))
             self._event(case_id, actor, action, case.state, to_state, note, payload)
+        self._vouch()
         return self.get(case_id)
 
     def open_case(self, run_id: str, finding: Finding) -> Case:
@@ -198,6 +204,7 @@ class CaseManager:
                 "VALUES (?, ?, ?, ?, 'detected', ?, ?)",
                 (case_id, run_id, finding.product_id, finding.pattern, _json(finding_to_dict(finding)), _now()))
             self._event(case_id, "rateattest", "detect", None, "detected", finding.headline())
+        self._vouch()
         return self.get(case_id)
 
     def start_review(self, case_id: str, analyst: str) -> Case:
@@ -277,6 +284,7 @@ class CaseManager:
             note = fwd.message  # no state change: not enough evidence either way
             with self.conn:
                 self._event(case_id, "rateattest", "verification_pending", case.state, case.state, note, payload)
+            self._vouch()
             return self.get(case_id), fwd, ref
         passed = fwd.status == "passed" and ref.status == "passed"
         action = "verification_passed" if passed else "verification_failed"
@@ -287,7 +295,15 @@ class CaseManager:
         case = self.get(case_id)
         if case.worksheet and approver.strip().lower() == case.worksheet["prepared_by"].strip().lower():
             raise MakerCheckerError("the preparer cannot close the case")
-        return self._move(case_id, approver, "close")
+        closed = self._move(case_id, approver, "close")
+        # Signed case closure report: the whole story in one record
+        self.evidence.append_report(f"case-report/{case_id}", {
+            "case_id": case_id, "run_id": closed.run_id, "headline": closed.finding["headline"],
+            "segment": closed.finding["segment_text"], "onset": closed.finding["onset"],
+            "worksheet_hash": closed.worksheet_hash, "total": closed.worksheet["total"] if closed.worksheet else "0",
+            "events": [{k: e[k] for k in ("seq", "at", "actor", "action", "to_state", "note")}
+                       for e in self.events(case_id)]}, signer=approver)
+        return closed
 
     def export_refund_file(self, case_id: str, path: str | Path) -> Path:
         case = self.get(case_id)

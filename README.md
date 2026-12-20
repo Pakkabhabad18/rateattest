@@ -21,8 +21,8 @@ approved rules and gives each transaction one of three results: **Verified**, **
 | 4 | Three-way classification | done |
 | 5 | Investigation and historical impact | done |
 | 6 | Remediation cases and verification | done |
-| 7 | Evidence chain and verification tool | next |
-| 8 | AI Source Reader and Streamlit UI | planned |
+| 7 | Evidence chain and verification tool | done |
+| 8 | AI Source Reader and Streamlit UI | next |
 
 ## Run it
 
@@ -33,6 +33,7 @@ uv sync
 uv run python -m insurer_sim.generate   # writes data/exports/ and answer_key/ (seed 2026)
 uv run python -m rateattest.run --sign-off-as yourname data/exports/*.csv
 uv run python -m scoring.score          # compares the latest run with the answer key
+uv run python -m rateattest.evidence    # auditor's check: chain, signatures, every stored row
 uv run pytest
 ```
 
@@ -52,6 +53,7 @@ src/rateattest/     the product (never imports insurer_sim)
   exposure.py       refunds owed per line and policy, undercharges, Unable at stake, interest
   cases.py          case state machine, maker-checker approval, refund worksheet and file
   verify.py         forward check after a fix, refund-paid reconciliation
+  evidence.py       append-only SHA-256 hash chain, Ed25519 signatures, verification tool
 scoring/            score a run against the hidden answer key (the only reader of answer_key/)
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
@@ -151,3 +153,11 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
   unlisted payments. The case cannot close.
 - **Sompo-style case (Book B):** fix on 1 Dec 2024, forward check passes, all 888 refunds reconcile; the
   approver closes the case. Every action is in an append-only event log.
+
+### Evidence (Step 7)
+
+Every result (with its trace), rule sign-off and case action is vouched for in an append-only, SHA-256
+hash-chained log. Approvals, dismissals, closures, rule sign-offs and run attestation reports are signed
+with Ed25519 keys (one per person; public keys are written into the chain). `python -m rateattest.evidence`
+re-checks everything. In the tests, changing one stored result, one trace, one evidence record or one
+signature is reported at the exact record.
