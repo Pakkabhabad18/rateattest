@@ -17,8 +17,8 @@ approved rules and gives each transaction one of three results: **Verified**, **
 |---|---|---|
 | 1 | Project foundation and data model | done |
 | 2 | Synthetic data (Book A loan-linked, Book B motor) and Rule Book | done |
-| 3 | Independent Recalculation Engine | next |
-| 4 | Three-way classification | planned |
+| 3 | Independent Recalculation Engine | done |
+| 4 | Three-way classification | next |
 | 5 | Investigation and historical impact | planned |
 | 6 | Remediation cases and verification | planned |
 | 7 | Evidence chain and verification tool | planned |
@@ -43,6 +43,7 @@ src/rateattest/     the product (never imports insurer_sim)
   db.py             SQLite schema and storage
   rulebook.py       load, line up, select by date, sign off and hash rule versions
   ingest.py         read a CSV export into transactions (csv module: values stay exact strings)
+  recalc.py         independent recalculation engine: expected premium + step-by-step trace
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
 data/sources/       approved source documents as PDF (Step 8)
@@ -104,3 +105,11 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
 - **One rounding function**, half-up, used everywhere.
 - **Independence is tested.** `tests/test_independence.py` fails if the product imports the simulated
   insurer's pricing code.
+
+## How we know the engine is right
+
+1. `tests/test_hand_worked.py`: 22 premiums worked out by hand from the filed tables (arithmetic in
+   the comments). The engine matches every one to the last digit.
+2. `tests/test_engine_crosscheck.py`: the simulated insurer prices with its own separately written code.
+   On all ~31,000 generated transactions the engine gives the same approved premium, and it refuses
+   exactly the transactions the answer key marks as Unable to Verify.
