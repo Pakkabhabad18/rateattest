@@ -3,6 +3,8 @@ journey/
 
 # Environment and secrets
 .env
+keys/
+.streamlit/secrets.toml
 .venv/
 
 # Generated data (reproducible from the seeded generators)
