@@ -10,6 +10,8 @@ many each one reproduces (within the approved tolerance). Patterns (proposal Tab
   discount_dropped    charged = approved premium with one eligible discount removed
   wrong_factor        charged = premium with one rating attribute swapped for another valid value
   wrong_step_order    charged = premium with two adjacent steps swapped (e.g. minimum before a discount)
+  cap_not_applied     charged = premium with a regulatory renewal cap left out (IRDAI senior 10% cap)
+  early_collection    the amount is right but it was collected before the approved window opened
 
 Then, per case:
   - segment: a short rule (greedy, decision-tree style) that describes which transactions are affected
@@ -25,10 +27,11 @@ from datetime import date
 from decimal import Decimal
 
 from rateattest.money import round_money
-from rateattest.recalc import PriceError, price
+from rateattest.recalc import PriceError, price, rating_inputs
 from rateattest.rulebook import select_version
 from rateattest.schemas import (
     BaseRateStep,
+    CapIncreaseStep,
     ClassificationResult,
     DeriveBandStep,
     DiscountStep,
@@ -48,6 +51,8 @@ PATTERN_LABELS = {
     "discount_dropped": "Discount dropped",
     "wrong_factor": "Wrong factor for an attribute",
     "wrong_step_order": "Wrong order of steps",
+    "cap_not_applied": "Regulatory cap not applied",
+    "early_collection": "Premium collected too early",
     "cause_not_reproduced": "Cause not reproduced",
 }
 
@@ -64,6 +69,8 @@ class Condition:
     values: tuple[str, ...] | None = None  # categorical: value in values
     start: date | None = None  # date window (inclusive)
     end: date | None = None
+    low: Decimal | None = None  # numeric range (inclusive), e.g. age 60 to 77
+    high: Decimal | None = None
 
     def holds(self, t: Transaction) -> bool | None:
         v = _column(t, self.column)
@@ -71,13 +78,27 @@ class Condition:
             return None
         if self.values is not None:
             return v in self.values
+        if self.low is not None:
+            n = _num(v)
+            return None if n is None else self.low <= n <= self.high
         return self.start <= v <= self.end
 
     def __str__(self) -> str:
         if self.values is not None:
             vals = ", ".join(self.values)
             return f"{self.column} = {vals}" if len(self.values) == 1 else f"{self.column} in {{{vals}}}"
+        if self.low is not None:
+            return f"{self.column} from {self.low} to {self.high}"
         return f"{self.column} from {self.start} to {self.end}"
+
+
+def _num(v) -> Decimal | None:
+    if isinstance(v, (int, Decimal)):
+        return Decimal(v)
+    try:
+        return Decimal(str(v))
+    except Exception:
+        return None
 
 
 @dataclass
@@ -131,7 +152,7 @@ def _cancel_adjust(t: Transaction, premium: Decimal | None, unit: Decimal) -> De
 def match_patterns(t: Transaction, rv: RuleVersion, versions: list[RuleVersion]) -> list[PatternMatch]:
     """Every failure pattern that reproduces this transaction's charged premium."""
     out: list[PatternMatch] = []
-    steps, attrs, tol, unit = rv.steps, t.attributes, rv.tolerance, rv.steps[-1].unit
+    steps, attrs, tol, unit = rv.steps, rating_inputs(t), rv.tolerance, rv.steps[-1].unit
     charged = t.premium_charged
 
     def check(alt_steps, alt_attrs=attrs, rv_id=rv.rule_version_id) -> bool:
@@ -167,6 +188,14 @@ def match_patterns(t: Transaction, rv: RuleVersion, versions: list[RuleVersion])
                 if check(steps[:i] + steps[i + 1:]):
                     out.append(PatternMatch("discount_dropped", s.code))
 
+    # regulatory cap not applied (e.g. a senior's renewal raised by more than the 10% IRDAI cap)
+    for i, s in enumerate(steps):
+        # (its conditions may use bands derived during pricing, so just re-price without it; where the cap did
+        # not bind, leaving it out gives the approved premium again, which is not the charged one)
+        if isinstance(s, CapIncreaseStep):
+            if check(steps[:i] + steps[i + 1:]):
+                out.append(PatternMatch("cap_not_applied", s.code))
+
     # wrong factor: swap one raw attribute for another valid value
     candidates: dict[str, set[str]] = defaultdict(set)
     derived = {s.target_attribute for s in steps if isinstance(s, DeriveBandStep)}
@@ -201,7 +230,16 @@ def _name(step) -> str:
 # --------------------------------------------------------------------------- segment description
 
 
+DAYS_BEFORE = "days before term start: "
+
+
 def _column(t: Transaction, col: str):
+    if col.startswith(DAYS_BEFORE):  # a date column seen as "how many days before the term started"
+        raw = t.attributes.get(col[len(DAYS_BEFORE):])
+        try:
+            return (t.term_start - date.fromisoformat(raw)).days if raw else None
+        except ValueError:
+            return None
     if col == "channel":
         return t.channel
     if col == "txn_type":
@@ -209,6 +247,14 @@ def _column(t: Transaction, col: str):
     if col in ("term_start", "txn_date"):
         return getattr(t, col)
     return t.attributes.get(col)
+
+
+def _is_date(v) -> bool:
+    try:
+        date.fromisoformat(str(v))
+        return True
+    except ValueError:
+        return False
 
 
 def describe_segment(case: list[Transaction], population: list[Transaction], max_conditions: int = 4
@@ -223,9 +269,18 @@ def describe_segment(case: list[Transaction], population: list[Transaction], max
     for col in columns:
         case_vals = {_column(t, col) for t in case}
         pop_vals = {_column(t, col) for t in population}
-        if None in case_vals or len(pop_vals) > 12 or not case_vals < pop_vals:
+        if None in case_vals or not case_vals <= pop_vals:
             continue
-        candidates.append(Condition(col, values=tuple(sorted(case_vals))))
+        if len(pop_vals) <= 12 and case_vals < pop_vals:
+            candidates.append(Condition(col, values=tuple(sorted(case_vals))))
+        # many distinct values: a numeric range (age 60 to 77), or for a date column, days before the term start
+        if len(pop_vals) > 12 and None not in case_vals:
+            if all(_num(v) is not None for v in case_vals):
+                nums = [_num(v) for v in case_vals]
+                candidates.append(Condition(col, low=min(nums), high=max(nums)))
+            elif all(_is_date(v) for v in case_vals):
+                days = [_column(t, DAYS_BEFORE + col) for t in case]
+                candidates.append(Condition(DAYS_BEFORE + col, low=Decimal(min(days)), high=Decimal(max(days))))
     for col in ("term_start", "txn_date"):
         candidates.append(Condition(col, start=min(_column(t, col) for t in case),
                                     end=max(_column(t, col) for t in case)))
@@ -266,7 +321,14 @@ def investigate(
     counts: dict[str, Counter] = defaultdict(Counter)
     for t in discrepant:
         rv = select_version(versions, t.product_id, t.jurisdiction, t.term_start)
-        m = match_patterns(t, rv, versions)
+        if res[t.transaction_id].reason_code == "collected_too_early":
+            # Nothing to re-price: the amount is right, the timing is not. Detail = how early, in 30-day steps.
+            w = rv.collection_window
+            days = (t.term_start - date.fromisoformat(t.attributes[w.collected_attribute])).days
+            lo = w.max_days_before_start + 1 + 30 * ((days - w.max_days_before_start - 1) // 30)
+            m = [PatternMatch("early_collection", f"{lo}-{lo + 29} days early")]
+        else:
+            m = match_patterns(t, rv, versions)
         matches[t.transaction_id] = m
         for name in {x.pattern for x in m}:
             counts[t.product_id][name] += 1

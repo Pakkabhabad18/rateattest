@@ -16,7 +16,7 @@ tests reuse it with modified steps (an older version, a dropped discount, a swap
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 
 from rateattest import ENGINE_VERSION
 from rateattest.money import MoneyError, round_money, to_decimal
@@ -24,6 +24,7 @@ from rateattest.rulebook import select_version
 from rateattest.schemas import (
     BaseRateStep,
     CalculationTrace,
+    CapIncreaseStep,
     Condition,
     DeriveBandStep,
     DiscountStep,
@@ -70,6 +71,11 @@ def _number(attrs: dict[str, str | None], name: str) -> Decimal:
         return to_decimal(raw)
     except MoneyError:
         raise PriceError("invalid_attribute", [f"{name}={raw!r} is not a number"]) from None
+
+
+def rating_inputs(txn: Transaction) -> dict[str, str | None]:
+    """The values a rule step may read: the export's rating attributes plus the transaction type."""
+    return {**txn.attributes, "txn_type": txn.txn_type.value}
 
 
 def _holds(conditions: list[Condition], attrs: dict[str, str | None]) -> bool:
@@ -158,6 +164,19 @@ def price(
             else:
                 record(i, step.op, f"loading:{step.code}", f"{step.code} does not apply: unchanged", p, p)
 
+        elif isinstance(step, CapIncreaseStep):
+            if _holds(step.conditions, attrs):
+                prior = _number(attrs, step.prior_attribute)
+                cap = (prior * (1 + step.max_increase)).quantize(step.unit, rounding=ROUND_FLOOR)
+                before, p = p, min(p, cap)
+                note = (f"capped at {_fmt(cap)}" if p != before else f"within the cap of {_fmt(cap)}: unchanged")
+                record(i, step.op, f"cap_increase:{step.code}",
+                       f"{step.code}: at most prior premium {_fmt(prior)} x (1 + {step.max_increase}), rounded down "
+                       f"to {step.unit}; {note}", before, p,
+                       source=step.citation.locator if step.citation else "")
+            else:
+                record(i, step.op, f"cap_increase:{step.code}", f"{step.code} does not apply: unchanged", p, p)
+
         elif isinstance(step, MinimumPremiumStep):
             before, p = p, max(p, step.amount)
             note = "minimum applies" if p != before else "above minimum: unchanged"
@@ -193,7 +212,7 @@ def recalculate(
         return Unverifiable("missing_attribute", missing, rv.rule_version_id)
 
     try:
-        premium, steps = price(rv.rule_version_id, rv.steps, txn.attributes)
+        premium, steps = price(rv.rule_version_id, rv.steps, rating_inputs(txn))
     except PriceError as stop:
         return Unverifiable(stop.reason_code, stop.missing, rv.rule_version_id)
 

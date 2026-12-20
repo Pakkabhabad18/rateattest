@@ -9,12 +9,16 @@ For each transaction:
                                                 -> Verified (explained), listing the event and factor
   5. Otherwise                                  -> Discrepancy, with expected premium, difference and
                                                    the rule that blocks it.
+  6. Conduct rule: if the rule version has a collection window (e.g. renewal premium no more than 90 days
+     before the renewal date), a premium that is right but collected too early is a Discrepancy
+     (collected_too_early, difference 0). A missing or invalid collection date is Unable to Verify.
 False alarms are kept out by steps 3 and 4, and by never turning missing data into a Discrepancy.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 
 from rateattest.money import round_money
@@ -85,6 +89,25 @@ def explanation_search(
     return None, notes
 
 
+def collection_check(txn: Transaction, rv: RuleVersion) -> tuple[str, str] | None:
+    """('ok' | 'early' | 'missing' | 'invalid', detail), or None when no window applies."""
+    w = rv.collection_window
+    if w is None or txn.txn_type.value not in w.txn_types:
+        return None
+    raw = txn.attributes.get(w.collected_attribute)
+    if not raw:
+        return "missing", w.collected_attribute
+    try:
+        collected = date.fromisoformat(raw)
+    except ValueError:
+        return "invalid", f"{w.collected_attribute}={raw!r} is not a date"
+    days = (txn.term_start - collected).days
+    if days > w.max_days_before_start:
+        return "early", (f"{rv.rule_version_id} {w.code}: premium collected on {collected}, {days} days before the "
+                         f"renewal date {txn.term_start}; the approved limit is {w.max_days_before_start} days")
+    return "ok", f"collected {days} days before the renewal date (limit {w.max_days_before_start})"
+
+
 def classify(
     txn: Transaction, rulebook: list[RuleVersion], rulebook_hash: str, run_id: str
 ) -> tuple[ClassificationResult, CalculationTrace | None]:
@@ -96,6 +119,12 @@ def classify(
                                     missing=out.missing, rule_version_id=None), None
 
     rv = select_version(rulebook, txn.product_id, txn.jurisdiction, txn.term_start)
+    timing = collection_check(txn, rv)
+    if timing and timing[0] in ("missing", "invalid"):
+        return ClassificationResult(**base, result=Result.UNABLE_TO_VERIFY,
+                                    reason_code="missing_attribute" if timing[0] == "missing" else "invalid_attribute",
+                                    missing=[timing[1]]), out
+    early = timing[1] if timing and timing[0] == "early" else None
     expected = out.expected_premium
     diff = txn.premium_charged - expected
     common = dict(**base, expected_premium=expected, difference=diff, rule_version_id=rv.rule_version_id)
@@ -104,6 +133,12 @@ def classify(
         context = [f"mid-term change on {txn.txn_date}: priced with the attributes recorded on the change, "
                    f"under {rv.rule_version_id} (in force at term start {txn.term_start})"]
 
+    if early and abs(diff) <= rv.tolerance:
+        return ClassificationResult(**common, result=Result.DISCREPANCY, reason_code="collected_too_early",
+                                    explanation=context + ["the amount is within tolerance of the approved premium"],
+                                    blocking_rule=early), out
+    if early:
+        context = context + [f"also: {early}"]
     if diff == 0:
         return ClassificationResult(**common, result=Result.VERIFIED, reason_code="match", explanation=context), out
     if abs(diff) <= rv.tolerance:
@@ -118,10 +153,16 @@ def classify(
             explanation=context + [f"{found.event} factor {found.factor} reproduces {found.reproduced} "
                                    f"({rv.rule_version_id})"]), out
 
+    blocking = (f"{rv.rule_version_id}: approved premium is {expected}; charged {txn.premium_charged} "
+                f"(difference {diff}) exceeds tolerance {rv.tolerance} and no documented event reproduces it")
+    capped = next((s for s in out.steps if s.op == "cap_increase" and s.value_after is not None
+                   and s.value_before is not None and s.value_after < s.value_before), None)
+    if capped and diff > 0:
+        cite = next((st.citation for st in rv.steps if getattr(st, "op", "") == "cap_increase" and st.citation), None)
+        blocking = (f"{capped.rule_ref}: the filed rate gives {capped.value_before}, but the renewal may not exceed "
+                    f"{capped.value_after} ({cite.document if cite else 'regulatory cap'}); charged "
+                    f"{txn.premium_charged}, {diff} over the cap")
     return ClassificationResult(
         **common, result=Result.DISCREPANCY, reason_code="no_approved_basis",
-        explanation=notes,
-        blocking_rule=(f"{rv.rule_version_id}: approved premium is {expected}; charged {txn.premium_charged} "
-                       f"(difference {diff}) exceeds tolerance {rv.tolerance} and no documented event "
-                       f"reproduces it"),
+        explanation=context + notes, blocking_rule=blocking,
     ), out

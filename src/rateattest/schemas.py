@@ -239,6 +239,32 @@ class RoundStep(_Model):
         return v
 
 
+class CapIncreaseStep(_Model):
+    """A regulatory cap on a renewal increase: premium <= prior premium x (1 + max_increase).
+
+    Example: IRDAI circular IRDAI/HLT/CIR/MISC/27/1/2025 (30 Jan 2025) for individual indemnity health
+    cover of people aged 60 and over: no more than 10% a year without prior consultation with IRDAI.
+    The cap is rounded DOWN to `unit`, so the final half-up rounding can never lift a premium above it.
+    `prior_attribute` is read only when the conditions hold (a renewal of a senior), so a missing prior
+    premium on such a renewal is Unable to Verify, never a guess. `txn_type` can be used in conditions.
+    """
+
+    op: Literal["cap_increase"] = "cap_increase"
+    code: str = Field(min_length=1)
+    prior_attribute: str
+    max_increase: Dec = Field(gt=0)
+    unit: Dec
+    conditions: list[Condition] = Field(min_length=1)
+    citation: SourceCitation | None = None
+
+    @field_validator("unit")
+    @classmethod
+    def _unit(cls, v: Decimal) -> Decimal:
+        if not is_rounding_unit(v):
+            raise ValueError(f"cap unit must be 1, 0.1, 0.01 ...: {v}")
+        return v
+
+
 Step = Annotated[
     Union[
         DeriveBandStep,
@@ -246,6 +272,7 @@ Step = Annotated[
         FactorStep,
         DiscountStep,
         LoadingStep,
+        CapIncreaseStep,
         MinimumPremiumStep,
         RoundStep,
     ],
@@ -277,6 +304,21 @@ class LegitimateEvent(_Model):
         return self
 
 
+class CollectionWindow(_Model):
+    """A conduct rule on WHEN premium may be collected, not on how much.
+
+    Example: renewal premium for health cover may not be collected more than 90 days before the renewal
+    date (Health Insurance Regulations, proviso to Reg. 13(iii); IRDAI cautioned Star Health on 20 Nov
+    2026 for breaching it). A renewal collected earlier is a Discrepancy even when the amount is right.
+    """
+
+    code: str = Field(min_length=1)
+    collected_attribute: str = Field(description="export column holding the date the premium was collected")
+    max_days_before_start: int = Field(ge=0)
+    txn_types: list[str] = Field(default_factory=lambda: ["renewal"], min_length=1)
+    citation: SourceCitation | None = None
+
+
 class RuleVersion(_Model):
     """One approved version of a product's rating rules, in force for a date range.
 
@@ -298,6 +340,7 @@ class RuleVersion(_Model):
     steps: list[Step] = Field(min_length=2)
     tolerance: Dec = Field(ge=0, description="max |charged - expected| still Verified as rounding")
     legitimate_events: list[LegitimateEvent] = Field(default_factory=list)
+    collection_window: CollectionWindow | None = None
     cancellation_basis: Literal["pro_rata"] = "pro_rata"
     status: RuleStatus = RuleStatus.DRAFT
     sign_off: SignOff | None = None

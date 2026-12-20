@@ -123,7 +123,10 @@ def compute_exposure(
                                else r.difference, unit)
             line = RefundLine(t.policy_id, t.transaction_id, t.txn_date, t.premium_charged, r.expected_premium,
                               r.difference, days, term_days, owed, basis)
-            (lines if owed > 0 else under).append(line)
+            if owed > 0:
+                lines.append(line)
+            elif owed < 0:
+                under.append(line)  # nothing owed when only the timing was wrong (collected too early)
 
     by_year: dict[int, Decimal] = defaultdict(Decimal)
     for l in lines:
