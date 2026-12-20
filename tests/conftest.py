@@ -1,0 +1,103 @@
+"""Shared test fixtures.
+
+The rule version here is a SMALL ILLUSTRATIVE example shaped like Book A (loan-linked cover).
+The real Book A and Book B rule tables are written in Step 2.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+
+import pytest
+
+from rateattest.schemas import RuleVersion, Transaction
+
+SRC = {"document": "bookA_filed_rates_v1.pdf", "page": 1, "locator": "whole document"}
+
+
+def loan_rule_dict(**overrides) -> dict:
+    d = {
+        "rule_version_id": "A-LOAN-IN-v1",
+        "product_id": "A-LOAN",
+        "jurisdiction": "IN",
+        "version": 1,
+        "effective_from": "2017-04-01",
+        "effective_to": None,
+        "currency": "INR",
+        "required_attributes": ["loan_type", "tenure_months", "sum_insured"],
+        "tolerance": "1",
+        "source": SRC,
+        "steps": [
+            {
+                "op": "derive_band",
+                "source_attribute": "tenure_months",
+                "target_attribute": "tenure_band",
+                "bands": [
+                    {"lower": "1", "upper": "36", "label": "0-3y"},
+                    {"lower": "37", "upper": "60", "label": "3-5y"},
+                ],
+            },
+            {
+                "op": "base_rate",
+                "dimensions": ["loan_type", "tenure_band"],
+                "exposure_attribute": "sum_insured",
+                "per_units": "1000",
+                "rows": [
+                    {"keys": ["gold", "0-3y"], "rate": "4.50"},
+                    {"keys": ["gold", "3-5y"], "rate": "6.25"},
+                    {"keys": ["personal", "0-3y"], "rate": "5.10"},
+                    {"keys": ["personal", "3-5y"], "rate": "7.00"},
+                    {"keys": ["security", "0-3y"], "rate": "3.20"},
+                    {"keys": ["security", "3-5y"], "rate": "4.10"},
+                ],
+            },
+            {"op": "minimum_premium", "amount": "250"},
+            {"op": "round", "unit": "1"},
+        ],
+    }
+    d.update(overrides)
+    return d
+
+
+def txn_dict(**overrides) -> dict:
+    d = {
+        "transaction_id": "T0001",
+        "policy_id": "P0001",
+        "product_id": "A-LOAN",
+        "jurisdiction": "IN",
+        "txn_type": "new",
+        "rating_date": "2018-06-15",
+        "term_start": "2018-06-15",
+        "term_end": "2021-06-14",
+        "channel": "bank",
+        "attributes": {"loan_type": "gold", "tenure_months": "36", "sum_insured": "200000"},
+        "discounts_recorded": [],
+        "premium_charged": "1530",
+        "source_file": "bookA_export_2018.csv",
+        "source_row": 2,
+    }
+    d.update(overrides)
+    return d
+
+
+@pytest.fixture
+def loan_rule() -> RuleVersion:
+    return RuleVersion.model_validate(loan_rule_dict())
+
+
+@pytest.fixture
+def signed_loan_rule() -> RuleVersion:
+    return RuleVersion.model_validate(
+        loan_rule_dict(
+            status="signed_off",
+            sign_off={"signed_off_by": "analyst.a", "signed_off_at": datetime(2026, 12, 23, tzinfo=timezone.utc)},
+        )
+    )
+
+
+@pytest.fixture
+def txn() -> Transaction:
+    return Transaction.model_validate(txn_dict())
+
+
+TODAY = date(2026, 12, 20)
