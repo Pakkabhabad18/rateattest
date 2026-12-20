@@ -66,7 +66,8 @@ def _json_from(text: str) -> dict:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < 0:
         raise LLMError("reply contained no JSON object")
-    return json.loads(text[start:end + 1])
+    # Numbers are kept as the exact text the model wrote (never via float), so 450.00 stays 450.00.
+    return json.loads(text[start:end + 1], parse_float=str, parse_int=str)
 
 
 class LLM:

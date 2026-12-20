@@ -90,4 +90,11 @@ def test_bad_extraction_is_rejected_not_guessed(rulebook):
 
 
 def test_json_is_found_inside_a_chatty_reply():
-    assert _json_from('Here you go:\n```json\n{"a": 1}\n```') == {"a": 1}
+    assert _json_from('Here you go:\n```json\n{"a": 1}\n```') == {"a": "1"}
+
+
+def test_json_numbers_keep_their_exact_text():
+    # A float would turn 450.00 into 450.0 and 0.1 into 0.1000000000000000055...;
+    # rates must reach Decimal exactly as written.
+    got = _json_from('{"rate": 450.00, "factor": 0.1, "age": 18}')
+    assert got == {"rate": "450.00", "factor": "0.1", "age": "18"}
