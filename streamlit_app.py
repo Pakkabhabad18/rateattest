@@ -33,7 +33,7 @@ import streamlit as st
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))  # hosted: run straight from the repo without installing the package
 BASE = Path(tempfile.gettempdir()) / "rateattest_base"
-AI_CALLS_PER_SESSION = 12
+AI_CALLS_PER_SESSION = 20
 IN_BROWSER = sys.platform == "emscripten"
 
 st.set_page_config(page_title="RateAttest", page_icon="✅", layout="wide")
@@ -53,13 +53,15 @@ if (ROOT / "web_config.json").exists():  # browser build: where the AI proxy liv
 from insurer_sim.generate import generate  # noqa: E402  (the fake insurer; RateAttest never imports it)
 from rateattest import db  # noqa: E402
 from rateattest.cases import TRANSITIONS, CaseError, CaseManager  # noqa: E402
+from insurer_sim.sales_agent import run_turn  # noqa: E402  (the insurer's AI sales agent, for the Quote Gate demo)
 from rateattest.evidence import EvidenceLog, verify_evidence  # noqa: E402
+from rateattest.gate import check_quote  # noqa: E402
 from rateattest.ingest import load_export  # noqa: E402
 from rateattest.llm import LLM, LLMError, proxy_usage, usage_summary  # noqa: E402
 from rateattest.narrate import letter_for_policy, summarise_case  # noqa: E402
 from rateattest.rulebook import load_rulebook  # noqa: E402
 from rateattest.run import investigate_run, run_check, sign_off_all  # noqa: E402
-from rateattest.schemas import Result  # noqa: E402
+from rateattest.schemas import Result, RuleStatus  # noqa: E402
 from rateattest.source_reader import DOCUMENTS, read_source  # noqa: E402
 from rateattest.verify import load_refunds_paid  # noqa: E402
 
@@ -198,9 +200,11 @@ def page_home(conn):
    and drafts the rules; the engine checks the draft against the document's own worked example.
 2. **Attestation board**: every transaction gets exactly one of *Verified*, *Discrepancy* or *Unable to Verify*.
 3. **Why this premium?**: pick any transaction and see the step-by-step recalculation with the rule behind each step.
-4. **Cases**: four root causes found automatically. Walk a case through review, refund worksheet, approval by a
+4. **Cases**: six root causes found automatically. Walk a case through review, refund worksheet, approval by a
    *different* person, fix and verification. Ask the AI for a plain-English summary or a customer letter.
 5. **Evidence**: verify the tamper-evident record, then tamper with a result and watch the check catch it.
+6. **Quote Gate**: chat with an insurer's AI sales agent. Before it may confirm a price it must ask RateAttest, which
+   blocks a quote carrying an unfiled loading.
 """)
     st.info("Your workspace is private to this browser session. The demo starts with the check already run "
             f"(engine time on this server: {base.get('run_seconds', 'cached')} s). You can also start from scratch.")
@@ -609,10 +613,97 @@ def page_ai_usage(conn):
                  hide_index=True, use_container_width=True)
 
 
+GATE_SAMPLE = {
+    "product_id": "C-HEALTH", "jurisdiction": "IN", "term_start": "2026-06-01", "channel": "online",
+    "txn_type": "renewal", "quoted_premium": "45900",
+    "attributes": {"age": "62", "sum_insured_tier": "10L", "zone": "Z2", "prior_premium": "32800",
+                   "premium_collected_date": "2026-05-15"},
+}
+
+
+def page_gate(conn):
+    st.title("Quote Gate")
+    st.markdown(
+        "The same engine, **before** the price reaches the customer. Rating inputs and the quoted premium go in; "
+        "**allow**, **block** or **refer** comes out, with the approved premium and the rule. No language model "
+        "is involved in the decision.\n\n"
+        "Agent guardrails check whether an AI agent *may* act. None checks that the price it quotes is the "
+        "*approved* one. Here the insurer's AI sales agent prices with the bank's own calculator, which carries an "
+        "unfiled 1.70 loading (the HDFC ERGO case), and its control says it must ask the gate before it confirms.")
+    book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
+    if not book:
+        st.warning("No signed-off rules in this workspace, so every quote would be referred. Sign off the Rule Book "
+                   "first (Rule Book page).")
+    gate = lambda req: check_quote(req, book).to_json()  # noqa: E731
+
+    chat, direct = st.tabs(["AI sales agent (live)", "Check a quote directly"])
+    with chat:
+        buggy = st.toggle("The bank's calculator has the unfiled loading (switch off to see the fixed calculator)",
+                          value=True)
+        st.caption("Loan-linked credit life cover at a bank (Book A). Try: *I'm taking a gold loan of 2 lakh for "
+                   "3 years. How much is the insurance?* Each message uses two live AI calls: one to read your "
+                   "message, one to word the reply.")
+        log = st.session_state.setdefault("agent_log", [])
+        for turn in log:
+            with st.chat_message("user"):
+                st.write(turn["customer"])
+            with st.chat_message("assistant"):
+                st.write(turn["reply"])
+                _gate_panel(turn)
+        msg = st.chat_input("Ask about cover for your loan")
+        if msg and ai_budget_ok():
+            st.session_state.ai_calls = st.session_state.get("ai_calls", 0) + 2
+            with st.spinner("The agent is reading your message, pricing, and asking the Quote Gate..."):
+                t = run_turn(msg, llm_for_session(conn), gate, buggy=buggy)
+            log.append({"customer": msg, "reply": t.reply, "status": t.status, "inputs": t.inputs,
+                        "extracted_by": t.extracted_by, "calculator": t.calculator_quote, "gate": t.gate_answer,
+                        "by_model": t.reply_by_model, "notes": t.notes, "buggy": buggy})
+            st.rerun()
+        if log and st.button("Clear the conversation"):
+            log.clear()
+            st.rerun()
+
+    with direct:
+        st.caption("What a broker system or web form would send. The sample is a senior-citizen health renewal "
+                   "quoted at the full filed rate, above the IRDAI 10% cap. Try 36080.")
+        text = st.text_area("Request (JSON)", json.dumps(GATE_SAMPLE, indent=2), height=300)
+        if st.button("Check this quote"):
+            try:
+                out = gate(json.loads(text))
+            except (ValueError, TypeError) as exc:
+                st.error(f"Request rejected: {exc}")
+            else:
+                {"allow": st.success, "block": st.error, "refer": st.warning}[out["decision"]](
+                    f"**{out['decision'].upper()}**: {out['message']}")
+                if out["blocking_rule"]:
+                    st.write(f"**Rule:** {out['blocking_rule']}")
+                st.json(out, expanded=False)
+
+
+def _gate_panel(turn: dict) -> None:
+    g = turn["gate"]
+    head = {"CONFIRMED": "Gate allowed the price", "ON HOLD": "Gate blocked the price",
+            "NEED DETAILS": "Gate not called: details missing"}[turn["status"]]
+    with st.expander(f"Behind this reply: {head}"):
+        st.write(f"**Read from the message** (by {turn['extracted_by']}, checked by code): `{turn['inputs']}`")
+        if turn["calculator"]:
+            st.write(f"**Bank calculator quoted:** {money(turn['calculator'])}"
+                     f"{' (calculator with the unfiled loading)' if turn['buggy'] else ' (fixed calculator)'}")
+        if g:
+            show = {"allow": st.success, "block": st.error, "refer": st.warning}[g["decision"]]
+            show(f"**Quote Gate: {g['decision'].upper()}.** {g['message']}")
+            if g["blocking_rule"]:
+                st.caption(f"Rule: {g['blocking_rule']}")
+            st.json(g, expanded=False)
+        st.caption(("Reply worded by the model; every number in it was checked against the facts code produced."
+                    if turn["by_model"] else "Reply from the plain template.") +
+                   (f" Notes: {'; '.join(turn['notes'])}" if turn["notes"] else ""))
+
+
 PAGES = {
     "Start here": page_home, "Rule Book & AI Source Reader": page_rules, "Attestation board": page_board,
     "Why this premium?": page_why, "Cases & remediation": page_cases, "Evidence": page_evidence,
-    "Scorecard": page_score, "AI usage": page_ai_usage,
+    "Quote Gate": page_gate, "Scorecard": page_score, "AI usage": page_ai_usage,
 }
 
 conn = session_db()
