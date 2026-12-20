@@ -1,0 +1,281 @@
+{
+  "rule_version_id": "A-LOAN-IN-v1",
+  "product_id": "A-LOAN",
+  "jurisdiction": "IN",
+  "version": 1,
+  "effective_from": "2017-04-01",
+  "effective_to": null,
+  "currency": "INR",
+  "required_attributes": [
+    "loan_type",
+    "tenure_months",
+    "sum_insured"
+  ],
+  "tolerance": "1",
+  "legitimate_events": [],
+  "cancellation_basis": "pro_rata",
+  "status": "draft",
+  "sign_off": null,
+  "source": {
+    "document": "bookA_filed_rate_schedule.pdf",
+    "page": 1,
+    "locator": "Filed rate schedule, loan-linked group credit cover, effective 1 April 2017",
+    "quote": ""
+  },
+  "steps": [
+    {
+      "op": "derive_band",
+      "source_attribute": "tenure_months",
+      "target_attribute": "tenure_band",
+      "bands": [
+        {
+          "lower": "1",
+          "upper": "36",
+          "label": "0-3y"
+        },
+        {
+          "lower": "37",
+          "upper": "60",
+          "label": "3-5y"
+        },
+        {
+          "lower": "61",
+          "upper": "120",
+          "label": "5-10y"
+        }
+      ],
+      "citation": {
+        "document": "bookA_filed_rate_schedule.pdf",
+        "page": 2,
+        "locator": "Table 1 column headings (loan tenure in months)",
+        "quote": ""
+      }
+    },
+    {
+      "op": "base_rate",
+      "dimensions": [
+        "loan_type",
+        "tenure_band"
+      ],
+      "exposure_attribute": "sum_insured",
+      "per_units": "1000",
+      "rows": [
+        {
+          "keys": [
+            "gold",
+            "0-3y"
+          ],
+          "rate": "4.50",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'gold', column '0-3y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "gold",
+            "3-5y"
+          ],
+          "rate": "6.25",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'gold', column '3-5y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "gold",
+            "5-10y"
+          ],
+          "rate": "9.80",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'gold', column '5-10y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "personal",
+            "0-3y"
+          ],
+          "rate": "5.10",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'personal', column '0-3y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "personal",
+            "3-5y"
+          ],
+          "rate": "7.00",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'personal', column '3-5y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "personal",
+            "5-10y"
+          ],
+          "rate": "11.20",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'personal', column '5-10y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "security",
+            "0-3y"
+          ],
+          "rate": "3.20",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'security', column '0-3y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "security",
+            "3-5y"
+          ],
+          "rate": "4.10",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'security', column '3-5y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "security",
+            "5-10y"
+          ],
+          "rate": "6.60",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'security', column '5-10y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "home",
+            "0-3y"
+          ],
+          "rate": "2.40",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'home', column '0-3y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "home",
+            "3-5y"
+          ],
+          "rate": "3.30",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'home', column '3-5y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "home",
+            "5-10y"
+          ],
+          "rate": "5.10",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'home', column '5-10y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "business",
+            "0-3y"
+          ],
+          "rate": "4.80",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'business', column '0-3y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "business",
+            "3-5y"
+          ],
+          "rate": "6.60",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'business', column '3-5y'",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "business",
+            "5-10y"
+          ],
+          "rate": "10.40",
+          "citation": {
+            "document": "bookA_filed_rate_schedule.pdf",
+            "page": 2,
+            "locator": "Table 1, row 'business', column '5-10y'",
+            "quote": ""
+          }
+        }
+      ]
+    },
+    {
+      "op": "minimum_premium",
+      "amount": "250",
+      "citation": {
+        "document": "bookA_filed_rate_schedule.pdf",
+        "page": 3,
+        "locator": "Section 3, minimum premium",
+        "quote": ""
+      }
+    },
+    {
+      "op": "round",
+      "unit": "1",
+      "citation": {
+        "document": "bookA_filed_rate_schedule.pdf",
+        "page": 3,
+        "locator": "Section 4, rounding to the nearest rupee",
+        "quote": ""
+      }
+    }
+  ]
+}

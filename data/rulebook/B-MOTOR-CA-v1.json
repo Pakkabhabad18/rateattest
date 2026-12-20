@@ -1,0 +1,265 @@
+{
+  "rule_version_id": "B-MOTOR-CA-v1",
+  "product_id": "B-MOTOR",
+  "jurisdiction": "CA",
+  "version": 1,
+  "effective_from": "2023-01-01",
+  "effective_to": "2024-01-01",
+  "currency": "USD",
+  "required_attributes": [
+    "territory",
+    "driver_age",
+    "score_band",
+    "multi_policy",
+    "claims_3y",
+    "sale_channel"
+  ],
+  "tolerance": "1.00",
+  "cancellation_basis": "pro_rata",
+  "status": "draft",
+  "sign_off": null,
+  "source": {
+    "document": "bookB_rate_manual_v1.pdf",
+    "page": 1,
+    "locator": "Private passenger auto rate manual, version 1, effective 2023-01-01",
+    "quote": ""
+  },
+  "legitimate_events": [
+    {
+      "code": "UW_DISCRETION",
+      "kind": "factor_range",
+      "factor_min": "0.90",
+      "factor_max": "1.10",
+      "description": "Underwriter may apply a schedule-rating factor between 0.90 and 1.10 on a referred risk, before the minimum premium.",
+      "conditions": [
+        {
+          "attribute": "uw_referral",
+          "any_of": [
+            "Y"
+          ]
+        }
+      ],
+      "applies_before": "minimum_premium",
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 6,
+        "locator": "Rule 9, schedule rating",
+        "quote": ""
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "derive_band",
+      "source_attribute": "driver_age",
+      "target_attribute": "age_band",
+      "bands": [
+        {
+          "lower": "18",
+          "upper": "24",
+          "label": "18-24"
+        },
+        {
+          "lower": "25",
+          "upper": "39",
+          "label": "25-39"
+        },
+        {
+          "lower": "40",
+          "upper": "64",
+          "label": "40-64"
+        },
+        {
+          "lower": "65",
+          "upper": "99",
+          "label": "65+"
+        }
+      ],
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 3,
+        "locator": "Rule 3, driver age bands",
+        "quote": ""
+      }
+    },
+    {
+      "op": "base_rate",
+      "dimensions": [
+        "territory"
+      ],
+      "rows": [
+        {
+          "keys": [
+            "T1"
+          ],
+          "rate": "820.00",
+          "citation": {
+            "document": "bookB_rate_manual_v1.pdf",
+            "page": 2,
+            "locator": "Rule 2 base rate table, territory T1",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "T2"
+          ],
+          "rate": "940.00",
+          "citation": {
+            "document": "bookB_rate_manual_v1.pdf",
+            "page": 2,
+            "locator": "Rule 2 base rate table, territory T2",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "T3"
+          ],
+          "rate": "1100.00",
+          "citation": {
+            "document": "bookB_rate_manual_v1.pdf",
+            "page": 2,
+            "locator": "Rule 2 base rate table, territory T3",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "T4"
+          ],
+          "rate": "1260.00",
+          "citation": {
+            "document": "bookB_rate_manual_v1.pdf",
+            "page": 2,
+            "locator": "Rule 2 base rate table, territory T4",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "T5"
+          ],
+          "rate": "1480.00",
+          "citation": {
+            "document": "bookB_rate_manual_v1.pdf",
+            "page": 2,
+            "locator": "Rule 2 base rate table, territory T5",
+            "quote": ""
+          }
+        }
+      ]
+    },
+    {
+      "op": "factor",
+      "name": "driver_age",
+      "attribute": "age_band",
+      "values": {
+        "18-24": "1.85",
+        "25-39": "1.00",
+        "40-64": "0.92",
+        "65+": "1.15"
+      },
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 3,
+        "locator": "Rule 3 table",
+        "quote": ""
+      }
+    },
+    {
+      "op": "factor",
+      "name": "insurance_score",
+      "attribute": "score_band",
+      "values": {
+        "A": "0.85",
+        "B": "1.00",
+        "C": "1.20",
+        "D": "1.45"
+      },
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 4,
+        "locator": "Rule 4 table",
+        "quote": ""
+      }
+    },
+    {
+      "op": "discount",
+      "code": "MULTI_POLICY",
+      "pct": "0.10",
+      "eligibility": [
+        {
+          "attribute": "multi_policy",
+          "any_of": [
+            "Y"
+          ]
+        }
+      ],
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 5,
+        "locator": "Rule 6, multi-policy discount 10%",
+        "quote": ""
+      }
+    },
+    {
+      "op": "discount",
+      "code": "SAFE_DRIVER",
+      "pct": "0.15",
+      "eligibility": [
+        {
+          "attribute": "claims_3y",
+          "any_of": [
+            "0"
+          ]
+        }
+      ],
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 5,
+        "locator": "Rule 7, claim-free 3 years discount 15%",
+        "quote": ""
+      }
+    },
+    {
+      "op": "discount",
+      "code": "ONLINE",
+      "pct": "0.12",
+      "eligibility": [
+        {
+          "attribute": "sale_channel",
+          "any_of": [
+            "online"
+          ]
+        }
+      ],
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 5,
+        "locator": "Rule 8, online purchase discount 12%, kept for the life of the policy",
+        "quote": ""
+      }
+    },
+    {
+      "op": "minimum_premium",
+      "amount": "450.00",
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 6,
+        "locator": "Rule 10, minimum premium",
+        "quote": ""
+      }
+    },
+    {
+      "op": "round",
+      "unit": "0.01",
+      "citation": {
+        "document": "bookB_rate_manual_v1.pdf",
+        "page": 6,
+        "locator": "Rule 11, round to the nearest cent",
+        "quote": ""
+      }
+    }
+  ]
+}
