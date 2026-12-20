@@ -7,7 +7,8 @@ Writes
     <out>/data/exports/bookA_export.csv          Book A, FY2017-18 to 30 Sep 2025
     <out>/data/exports/bookA_export_postfix.csv  Book A, Oct-Dec 2025, after the reported fix (scenario 11)
     <out>/data/exports/bookB_export.csv          Book B, 2022-12 to 2025-12
-    <out>/data/exports/bookA_refunds_paid.csv    refunds the insurer says it paid (scenario 11)
+    <out>/data/exports/bookA_refunds_paid.csv    refunds the insurer says it paid (scenario 11, with planted errors)
+    <out>/data/exports/bookB_refunds_paid.csv    refunds paid for the Book B stale-version case (all correct)
     <out>/answer_key/transactions.csv            truth for every transaction (scoring only)
     <out>/answer_key/policy_refunds.csv          true amount owed per policy and cause
     <out>/answer_key/cases.json                  planted causes: segment, onset, counts, totals
@@ -412,6 +413,14 @@ def generate(seed: int = DEFAULT_SEED, out: Path = Path(".")) -> dict:
     _write_csv(exports / "bookA_export_postfix.csv", a_hdr, [_export_row(t) for t in by_file["bookA_export_postfix.csv"]])
     _write_csv(exports / "bookB_export.csv", b_hdr, [_export_row(t) for t in by_file["bookB_export.csv"]])
     _write_csv(exports / "bookA_refunds_paid.csv", ["payment_id", "policy_id", "amount_paid", "paid_date"], refunds)
+    # Book B stale-version case: the insurer pays every refund correctly (lets a case close in the demo)
+    b_owed = defaultdict(lambda: D(0))
+    for t in txns:
+        if t.cause == "stale_version":
+            b_owed[t.policy_id] += t.owed
+    _write_csv(exports / "bookB_refunds_paid.csv", ["payment_id", "policy_id", "amount_paid", "paid_date"],
+               [{"payment_id": f"PAYB{i:06d}", "policy_id": pid, "amount_paid": str(v), "paid_date": "2025-02-20"}
+                for i, (pid, v) in enumerate(sorted(b_owed.items()), start=1)])
 
     _write_csv(key / "transactions.csv",
                ["transaction_id", "file", "policy_id", "scenario", "expected_result", "reason", "true_expected_premium",
