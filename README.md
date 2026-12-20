@@ -20,8 +20,8 @@ approved rules and gives each transaction one of three results: **Verified**, **
 | 3 | Independent Recalculation Engine | done |
 | 4 | Three-way classification | done |
 | 5 | Investigation and historical impact | done |
-| 6 | Remediation cases and verification | next |
-| 7 | Evidence chain and verification tool | planned |
+| 6 | Remediation cases and verification | done |
+| 7 | Evidence chain and verification tool | next |
 | 8 | AI Source Reader and Streamlit UI | planned |
 
 ## Run it
@@ -50,6 +50,8 @@ src/rateattest/     the product (never imports insurer_sim)
   run.py            run a verification over export files and store results
   investigate.py    failure-pattern library, cases, segment rule, onset
   exposure.py       refunds owed per line and policy, undercharges, Unable at stake, interest
+  cases.py          case state machine, maker-checker approval, refund worksheet and file
+  verify.py         forward check after a fix, refund-paid reconciliation
 scoring/            score a run against the hidden answer key (the only reader of answer_key/)
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
@@ -140,3 +142,12 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
 | Discount dropped | 294 of 294, ONLINE | endorsement, online, from 2024-03-01 | 2024-03-01 (exact) | $19,936.49, exact |
 | Stale rate version | 888 of 888 under v2 | term start 2024-08-01 to 2024-11-30 | 2024-08-01 (exact) | $303,743.87, exact |
 | Wrong factor | 339 of 339, territory T3 -> T4 | territory T3, term start 2025-01-15 to 2025-06-30 | 2025-01-15 (exact) | $40,921.68, exact |
+
+### Remediation and fix verification (Step 6)
+
+- **HDFC-style case (Book A):** worksheet Rs 1,47,76,790 prepared by one person; the same person is blocked
+  from approving; a second person approves. After the reported fix (1 Oct 2025), the forward check finds
+  44 security-loan policies still loaded, and the refund check finds the missed, short, duplicate and
+  unlisted payments. The case cannot close.
+- **Sompo-style case (Book B):** fix on 1 Dec 2024, forward check passes, all 888 refunds reconcile; the
+  approver closes the case. Every action is in an append-only event log.

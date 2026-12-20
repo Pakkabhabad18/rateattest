@@ -123,3 +123,24 @@ def full_run(tmp_path_factory):
     paths = [exports / "bookA_export.csv", exports / "bookA_export_postfix.csv", exports / "bookB_export.csv"]
     summary = run_check(conn, paths, run_id="R-TEST")
     return conn, summary, out, paths
+
+
+@pytest.fixture(scope="session")
+def main_run(tmp_path_factory):
+    """The demo flow: run on the main exports only; the post-fix export arrives later for verification."""
+    from pathlib import Path
+
+    from insurer_sim.generate import generate
+    from rateattest import db
+    from rateattest.rulebook import load_rulebook
+    from rateattest.run import run_check, sign_off_all
+
+    out = tmp_path_factory.mktemp("main")
+    generate(2026, out)
+    conn = db.connect(out / "m.sqlite")
+    db.init_db(conn)
+    db.sync_rulebook(conn, load_rulebook(Path(__file__).resolve().parents[1] / "data" / "rulebook"))
+    sign_off_all(conn, "test")
+    exports = out / "data" / "exports"
+    summary = run_check(conn, [exports / "bookA_export.csv", exports / "bookB_export.csv"], run_id="R-MAIN")
+    return conn, summary, out
