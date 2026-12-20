@@ -1,8 +1,12 @@
 """Language-model access: Sarvam first, Gemini as fallback. Used ONLY for reading documents and
 writing text. Never for premiums, refunds, interest or decisions.
 
-Keys come from the environment (.env locally, Streamlit secrets when hosted):
-    SARVAM_API_KEY, GEMINI_API_KEY, optional SARVAM_MODEL, GEMINI_MODEL
+Two ways to reach the models:
+  * direct: keys come from the environment (.env locally, Streamlit secrets on a server):
+        SARVAM_API_KEY, GEMINI_API_KEY, optional SARVAM_MODEL, GEMINI_MODEL
+  * proxy: RATEATTEST_AI_PROXY names our Cloudflare Worker (worker/). The hosted page runs in the
+        visitor's browser, so it must never hold a key: the Worker adds the key, caps usage, and
+        forwards the same request body. Code here sends no key in proxy mode.
 Every call is logged to the llm_usage table (provider, model, purpose, tokens, outcome) so credit use
 can be tracked.
 """
@@ -18,7 +22,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import httpx
+import sys
+
+try:  # httpx on a normal Python; in the browser (Pyodide) the request goes through XMLHttpRequest instead
+    import httpx
+    _HTTP_ERRORS: tuple = (httpx.HTTPError,)
+except ImportError:  # pragma: no cover - browser only
+    httpx = None
+    _HTTP_ERRORS = ()
 
 SARVAM_URL = "https://api.sarvam.ai/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -70,6 +81,46 @@ def _json_from(text: str) -> dict:
     return json.loads(text[start:end + 1], parse_float=str, parse_int=str)
 
 
+def _get(url: str, timeout: float = 20.0) -> tuple[int, str]:
+    if sys.platform == "emscripten":  # pragma: no cover - browser only
+        from js import XMLHttpRequest
+        xhr = XMLHttpRequest.new()
+        xhr.open("GET", url, False)
+        try:
+            xhr.send()
+        except Exception as exc:
+            raise LLMError(f"network error: {exc}") from exc
+        return int(xhr.status), str(xhr.responseText)
+    r = httpx.get(url, timeout=timeout)
+    return r.status_code, r.text
+
+
+def proxy_usage(proxy: str) -> dict:
+    """Totals the AI proxy keeps for all visitors (calls and tokens per provider, today's cap)."""
+    status, text = _get(proxy.rstrip("/") + "/usage")
+    if status != 200:
+        raise LLMError(f"proxy HTTP {status}")
+    return json.loads(text)
+
+
+def _post(url: str, body: dict, headers: dict, timeout: float) -> tuple[int, str]:
+    """POST JSON, return (status, text). One function so the browser and the server share every other line."""
+    if sys.platform == "emscripten":  # pragma: no cover - runs only inside Pyodide (stlite)
+        from js import XMLHttpRequest  # synchronous XHR is allowed in the web worker stlite runs in
+        xhr = XMLHttpRequest.new()
+        xhr.open("POST", url, False)
+        xhr.setRequestHeader("content-type", "application/json")
+        for k, v in headers.items():
+            xhr.setRequestHeader(k, v)
+        try:
+            xhr.send(json.dumps(body))
+        except Exception as exc:  # network failure or CORS refusal
+            raise LLMError(f"network error: {exc}") from exc
+        return int(xhr.status), str(xhr.responseText)
+    r = httpx.post(url, json=body, timeout=timeout, headers=headers)
+    return r.status_code, r.text
+
+
 class LLM:
     def __init__(self, conn: sqlite3.Connection | None = None, timeout: float = 180.0):
         load_dotenv()
@@ -81,10 +132,21 @@ class LLM:
         self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.sarvam_model = os.environ.get("SARVAM_MODEL", "sarvam-105b")
         self.gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.proxy = os.environ.get("RATEATTEST_AI_PROXY", "").strip().rstrip("/")
 
     @property
     def available(self) -> list[str]:
+        if self.proxy:  # the Worker holds both keys
+            return ["sarvam", "gemini"]
         return [n for n, k in (("sarvam", self.sarvam_key), ("gemini", self.gemini_key)) if k]
+
+    def _target(self, provider: str) -> tuple[str, dict]:
+        if self.proxy:
+            path = "/sarvam" if provider == "sarvam" else f"/gemini/{self.gemini_model}"
+            return self.proxy + path, {}
+        if provider == "sarvam":
+            return SARVAM_URL, {"api-subscription-key": self.sarvam_key, "Authorization": f"Bearer {self.sarvam_key}"}
+        return GEMINI_URL.format(model=self.gemini_model), {"x-goog-api-key": self.gemini_key}
 
     def _log(self, provider, model, purpose, pt, ct, secs, ok, error=None):
         if self.conn is None:
@@ -103,11 +165,11 @@ class LLM:
         if want_json:
             body["response_format"] = {"type": "json_object"}
         t0 = time.time()
-        r = httpx.post(SARVAM_URL, json=body, timeout=self.timeout,
-                       headers={"api-subscription-key": self.sarvam_key, "Authorization": f"Bearer {self.sarvam_key}"})
-        if r.status_code != 200:
-            raise LLMError(f"Sarvam HTTP {r.status_code}: {r.text[:300]}")
-        d = r.json()
+        url, headers = self._target("sarvam")
+        status, text = _post(url, body, headers, self.timeout)
+        if status != 200:
+            raise LLMError(f"Sarvam HTTP {status}: {text[:300]}")
+        d = json.loads(text)
         text = (d["choices"][0]["message"].get("content") or "").strip()
         if not text:
             raise LLMError(f"Sarvam returned no content (finish_reason={d['choices'][0].get('finish_reason')})")
@@ -122,11 +184,11 @@ class LLM:
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": cfg}
         t0 = time.time()
-        r = httpx.post(GEMINI_URL.format(model=self.gemini_model), json=body, timeout=self.timeout,
-                       headers={"x-goog-api-key": self.gemini_key})
-        if r.status_code != 200:
-            raise LLMError(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
-        d = r.json()
+        url, headers = self._target("gemini")
+        status, text = _post(url, body, headers, self.timeout)
+        if status != 200:
+            raise LLMError(f"Gemini HTTP {status}: {text[:300]}")
+        d = json.loads(text)
         try:
             text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"]).strip()
         except (KeyError, IndexError) as exc:
@@ -149,7 +211,7 @@ class LLM:
                     _json_from(reply.text)  # must parse, or try the next provider
                 self._log(name, model, purpose, reply.prompt_tokens, reply.completion_tokens, reply.seconds, True)
                 return reply
-            except (LLMError, httpx.HTTPError, json.JSONDecodeError, KeyError) as exc:
+            except (LLMError, json.JSONDecodeError, KeyError, *_HTTP_ERRORS) as exc:
                 self._log(name, model, purpose, None, None, time.time() - t0, False, str(exc))
                 errors.append(f"{name}: {exc}")
         if not errors:

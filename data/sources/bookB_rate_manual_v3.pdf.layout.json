@@ -1,0 +1,141 @@
+{
+ "pdf_sha256": "e2d4bdca4f877a224d63dd6002ead2f96cb98754b2ac1c1eba740a1cb2574c23",
+ "pages": [
+  {
+   "page": 1,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 1\nPrivate Passenger Auto Rate Manual, Version 3\nProduct code: B-MOTOR. Jurisdiction: California (CA). Currency: USD.\nEffective for policies with a term starting on or after 01 August 2024, until replaced.\nRates are fixed for the policy term: a mid-term change is rated with the version in force at the start of the term.\nThis version applies the approved overall rate reduction of 28.8% to the Version 2 base rates.\nSynthetic document produced for the RateAttest prototype (Flarre AI Innovation Challenge 2026).",
+   "tables": []
+  },
+  {
+   "page": 2,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 2\nRule 2. Base rates\nAnnual base premium by rating territory (USD).\nTerritory Base premium\nT1 618.87\nT2 709.44\nT3 830.19\nT4 950.95\nT5 1116.99",
+   "tables": [
+    [
+     [
+      "Territory",
+      "Base premium"
+     ],
+     [
+      "T1",
+      "618.87"
+     ],
+     [
+      "T2",
+      "709.44"
+     ],
+     [
+      "T3",
+      "830.19"
+     ],
+     [
+      "T4",
+      "950.95"
+     ],
+     [
+      "T5",
+      "1116.99"
+     ]
+    ]
+   ]
+  },
+  {
+   "page": 3,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 3\nRule 3. Driver age\nAge of the principal driver at the start of the term. Multiply the base premium by the factor.\nAge band Ages Factor\n18-24 18-24 1.85\n25-39 25-39 1.00\n40-64 40-64 0.92\n65+ 65-99 1.15",
+   "tables": [
+    [
+     [
+      "Age band",
+      "Ages",
+      "Factor"
+     ],
+     [
+      "18-24",
+      "18-24",
+      "1.85"
+     ],
+     [
+      "25-39",
+      "25-39",
+      "1.00"
+     ],
+     [
+      "40-64",
+      "40-64",
+      "0.92"
+     ],
+     [
+      "65+",
+      "65-99",
+      "1.15"
+     ]
+    ]
+   ]
+  },
+  {
+   "page": 4,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 4\nRule 4. Insurance score\nScore band Factor\nA 0.85\nB 1.00\nC 1.20\nD 1.45",
+   "tables": [
+    [
+     [
+      "Score band",
+      "Factor"
+     ],
+     [
+      "A",
+      "0.85"
+     ],
+     [
+      "B",
+      "1.00"
+     ],
+     [
+      "C",
+      "1.20"
+     ],
+     [
+      "D",
+      "1.45"
+     ]
+    ]
+   ]
+  },
+  {
+   "page": 5,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 5\nRules 6 to 8. Discounts\nDiscounts are applied one after another, in this order, to the premium after Rules 2 to 4.\nCode Discount Condition\nMULTI_POLICY 10% multi_policy = Y\nSAFE_DRIVER 15% claims_3y = 0\nONLINE 12% sale_channel = online\nRule 6. Multi-policy discount: the customer holds another policy with us (multi_policy = Y).\nRule 7. Claim-free discount: no claims in the last 3 years (claims_3y = 0).\nRule 8. Online purchase discount: the policy was bought online (sale_channel = online). It is kept for the life of the\npolicy, including after mid-term changes and at renewal.",
+   "tables": [
+    [
+     [
+      "Code",
+      "Discount",
+      "Condition"
+     ],
+     [
+      "MULTI_POLICY",
+      "10%",
+      "multi_policy = Y"
+     ],
+     [
+      "SAFE_DRIVER",
+      "15%",
+      "claims_3y = 0"
+     ],
+     [
+      "ONLINE",
+      "12%",
+      "sale_channel = online"
+     ]
+    ]
+   ]
+  },
+  {
+   "page": 6,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 6\nRules 9 to 11\nRule 9. Schedule rating. On a risk referred to an underwriter (uw_referral = Y), the underwriter may apply a factor\nbetween 0.90 and 1.10, after the discounts and before the minimum premium. The referral must be recorded.\nRule 10. Minimum premium. The annual premium shall not be less than USD 450.00.\nRule 11. Rounding. Round the final premium to the nearest cent, half up.\nOrder of calculation: base premium (Rule 2), driver age factor (Rule 3), insurance score factor (Rule 4), discounts (Rules\n6, 7, 8 in order), schedule rating if any (Rule 9), minimum premium (Rule 10), rounding (Rule 11).",
+   "tables": []
+  },
+  {
+   "page": 7,
+   "text": "Sample Mutual - Private Passenger Auto Rate Manual - California - Version 3 Page 7\nWorked example\nTerritory T3, driver aged 45, score band A, multi-policy Y, no claims in 3 years, bought online: 830.19 x 0.92 x 0.85 x\n0.90 x 0.85 x 0.88 = 437.0472; after the minimum premium and rounding, USD 450.00.",
+   "tables": []
+  }
+ ]
+}

@@ -12,11 +12,12 @@ Nothing becomes usable until a person signs it off.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
-import pdfplumber
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from rateattest.llm import LLM, LLMReply
@@ -150,12 +151,39 @@ SYSTEM = (
 )
 
 
-def read_pdf(path: str | Path) -> list[dict]:
+def layout_path(pdf: str | Path) -> Path:
+    return Path(str(pdf) + ".layout.json")
+
+
+def extract_layout(path: str | Path) -> list[dict]:
+    """The deterministic layout pass: each page's text and tables, straight from pdfplumber."""
+    import pdfplumber  # not available in the browser build; there the saved layout is used
+
     pages = []
     with pdfplumber.open(str(path)) as pdf:
         for i, pg in enumerate(pdf.pages, start=1):
             pages.append({"page": i, "text": pg.extract_text() or "", "tables": pg.extract_tables() or []})
     return pages
+
+
+def save_layout(path: str | Path) -> Path:
+    """Store the layout pass next to the PDF, with the PDF's hash, for the browser build."""
+    pdf = Path(path)
+    out = layout_path(pdf)
+    out.write_text(json.dumps({"pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(),
+                               "pages": extract_layout(pdf)}, ensure_ascii=False, indent=1))
+    return out
+
+
+def read_pdf(path: str | Path) -> list[dict]:
+    """Layout pass. Uses pdfplumber when installed; otherwise the saved layout, refused if the PDF changed."""
+    try:
+        return extract_layout(path)
+    except ImportError:
+        saved = json.loads(layout_path(path).read_text())
+        if saved["pdf_sha256"] != hashlib.sha256(Path(path).read_bytes()).hexdigest():
+            raise ValueError(f"saved layout for {Path(path).name} does not match the PDF; rebuild it") from None
+        return saved["pages"]
 
 
 def build_prompt(pages: list[dict], export_columns: list[str]) -> str:

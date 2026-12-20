@@ -1,0 +1,59 @@
+{
+ "pdf_sha256": "c002a22a814e4d3d78451e00c93ff4cc39fc733d6f10b28475ebaac615613229",
+ "pages": [
+  {
+   "page": 1,
+   "text": "Sample Life & General - Filed Rate Schedule - Loan-Linked Group Credit Cover Page 1\nFiled Rate Schedule: Loan-Linked Group Credit Cover\nProduct code: A-LOAN. Jurisdiction: India (IN). Currency: INR (Rs).\nEffective from 1 April 2017 until replaced by a later filing.\nThis schedule sets the single premium charged at the start of cover for borrowers of the partner bank and of the\ninsurer's own branch and agency channels. The same rates apply in every sales channel. No loading, surcharge or\nchannel adjustment may be applied unless it is filed.\nSynthetic document produced for the RateAttest prototype (Flarre AI Innovation Challenge 2026). It is modelled on the\nstructure of a filed rate schedule and is not a real insurer's filing.",
+   "tables": []
+  },
+  {
+   "page": 2,
+   "text": "Sample Life & General - Filed Rate Schedule - Loan-Linked Group Credit Cover Page 2\n1. Rates\nTable 1. Single premium rate per Rs 1,000 of sum insured (the loan amount), by loan type and loan tenure. Tenure\nbands are in months: 0-3y is 1 to 36 months, 3-5y is 37 to 60 months, 5-10y is 61 to 120 months.\nLoan type 0-3y (1-36 m) 3-5y (37-60 m) 5-10y (61-120 m)\ngold 4.50 6.25 9.80\npersonal 5.10 7.00 11.20\nsecurity 3.20 4.10 6.60\nhome 2.40 3.30 5.10\nbusiness 4.80 6.60 10.40\nPremium = rate x sum insured / 1,000.",
+   "tables": [
+    [
+     [
+      "Loan type",
+      "0-3y (1-36 m)",
+      "3-5y (37-60 m)",
+      "5-10y (61-120 m)"
+     ],
+     [
+      "gold",
+      "4.50",
+      "6.25",
+      "9.80"
+     ],
+     [
+      "personal",
+      "5.10",
+      "7.00",
+      "11.20"
+     ],
+     [
+      "security",
+      "3.20",
+      "4.10",
+      "6.60"
+     ],
+     [
+      "home",
+      "2.40",
+      "3.30",
+      "5.10"
+     ],
+     [
+      "business",
+      "4.80",
+      "6.60",
+      "10.40"
+     ]
+    ]
+   ]
+  },
+  {
+   "page": 3,
+   "text": "Sample Life & General - Filed Rate Schedule - Loan-Linked Group Credit Cover Page 3\n2. Calculation rules\nSection 3. Minimum premium. The premium shall not be less than Rs 250.\nSection 4. Rounding. The premium is rounded to the nearest rupee; an amount of exactly half a rupee is rounded up.\nSection 5. Cancellation. If cover is cancelled, the premium retained is pro rata to the number of days of cover provided;\nthe balance is refunded.\nOrder of calculation: tenure band, base rate x sum insured / 1,000, minimum premium, rounding.\n3. Worked example\nGold loan of Rs 2,00,000 for 36 months: band 0-3y, rate 4.50. Premium = 4.50 x 200,000 / 1,000 = Rs 900.",
+   "tables": []
+  }
+ ]
+}
