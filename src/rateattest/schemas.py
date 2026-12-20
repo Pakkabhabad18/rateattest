@@ -375,7 +375,7 @@ class TraceStep(_Model):
     description: str
     inputs: dict[str, str] = Field(default_factory=dict)
     value_before: Dec | None = None
-    value_after: Dec
+    value_after: Dec | None = None  # None for steps that only derive an attribute (e.g. a band)
 
 
 class CalculationTrace(_Model):
