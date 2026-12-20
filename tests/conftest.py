@@ -66,7 +66,7 @@ def txn_dict(**overrides) -> dict:
         "product_id": "A-LOAN",
         "jurisdiction": "IN",
         "txn_type": "new",
-        "rating_date": "2018-06-15",
+        "txn_date": "2018-06-15",
         "term_start": "2018-06-15",
         "term_end": "2021-06-14",
         "channel": "bank",

@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     product_id      TEXT NOT NULL,
     jurisdiction    TEXT NOT NULL,
     txn_type        TEXT NOT NULL,
-    rating_date     TEXT NOT NULL,
+    txn_date     TEXT NOT NULL,
     premium_charged TEXT NOT NULL,              -- exact decimal string
     source_file     TEXT NOT NULL,
     source_row      INTEGER NOT NULL,
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     row_hash        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_txn_policy ON transactions (policy_id);
-CREATE INDEX IF NOT EXISTS idx_txn_product_date ON transactions (product_id, jurisdiction, rating_date);
+CREATE INDEX IF NOT EXISTS idx_txn_product_date ON transactions (product_id, jurisdiction, txn_date);
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id          TEXT PRIMARY KEY,
@@ -153,7 +153,7 @@ def load_rule_versions(conn: sqlite3.Connection, product_id: str | None = None) 
 def save_transactions(conn: sqlite3.Connection, txns: list[Transaction]) -> None:
     conn.executemany(
         """INSERT INTO transactions
-           (transaction_id, policy_id, product_id, jurisdiction, txn_type, rating_date,
+           (transaction_id, policy_id, product_id, jurisdiction, txn_type, txn_date,
             premium_charged, source_file, source_row, content_json, row_hash)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         [
@@ -163,7 +163,7 @@ def save_transactions(conn: sqlite3.Connection, txns: list[Transaction]) -> None
                 t.product_id,
                 t.jurisdiction,
                 t.txn_type.value,
-                t.rating_date.isoformat(),
+                t.txn_date.isoformat(),
                 str(t.premium_charged),
                 t.source_file,
                 t.source_row,
@@ -182,7 +182,7 @@ def load_transactions(conn: sqlite3.Connection, product_id: str | None = None) -
     if product_id is not None:
         sql += " WHERE product_id = ?"
         args = (product_id,)
-    sql += " ORDER BY rating_date, transaction_id"
+    sql += " ORDER BY txn_date, transaction_id"
     return [Transaction.model_validate_json(r["content_json"]) for r in conn.execute(sql, args)]
 
 

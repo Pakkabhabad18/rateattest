@@ -253,11 +253,38 @@ Step = Annotated[
 ]
 
 
+class LegitimateEvent(_Model):
+    """A documented, approved reason a premium may differ from the standard calculation.
+
+    Example: underwriting discretion of 0.90 to 1.10, allowed only when the export records an
+    underwriter referral, applied just before the minimum premium. Explanation Search (Step 4)
+    uses these; nothing outside this list can explain a difference.
+    """
+
+    code: str = Field(min_length=1)
+    description: str
+    kind: Literal["factor_range"] = "factor_range"
+    factor_min: Dec = Field(gt=0)
+    factor_max: Dec = Field(gt=0)
+    conditions: list[Condition] = Field(default_factory=list)
+    applies_before: Literal["minimum_premium", "round"] = "minimum_premium"
+    citation: SourceCitation | None = None
+
+    @model_validator(mode="after")
+    def _range(self) -> LegitimateEvent:
+        if self.factor_max < self.factor_min:
+            raise ValueError("factor_max must be >= factor_min")
+        return self
+
+
 class RuleVersion(_Model):
     """One approved version of a product's rating rules, in force for a date range.
 
     effective_from is inclusive and effective_to is exclusive, so consecutive versions
     meet without a gap or an overlap (v1 to 2024-08-01, v2 from 2024-08-01).
+
+    Which version prices a transaction: the one in force on the transaction's term_start.
+    Rates are locked for the term, so a mid-term change is priced with the term's version.
     """
 
     rule_version_id: str = Field(min_length=1)
@@ -270,7 +297,8 @@ class RuleVersion(_Model):
     required_attributes: list[str] = Field(min_length=1)
     steps: list[Step] = Field(min_length=2)
     tolerance: Dec = Field(ge=0, description="max |charged - expected| still Verified as rounding")
-    legitimate_events: list[str] = Field(default_factory=list)
+    legitimate_events: list[LegitimateEvent] = Field(default_factory=list)
+    cancellation_basis: Literal["pro_rata"] = "pro_rata"
     status: RuleStatus = RuleStatus.DRAFT
     sign_off: SignOff | None = None
     source: SourceCitation
@@ -299,6 +327,9 @@ class RuleVersion(_Model):
 class Transaction(_Model):
     """One row of the insurer's export: what was charged and the attributes recorded at the time.
 
+    premium_charged is the full-term premium in force after this transaction. For a cancellation
+    it is the premium the insurer kept. term_end is exclusive (the day after cover ends).
+
     attributes keep the export's raw strings (None = missing). The engine parses the ones a rule
     needs, so a missing or malformed value becomes "Unable to Verify", never a guess.
     """
@@ -308,8 +339,8 @@ class Transaction(_Model):
     product_id: str = Field(min_length=1)
     jurisdiction: str = Field(min_length=1)
     txn_type: TxnType
-    rating_date: date = Field(description="date that selects the rule version in force")
-    term_start: date
+    txn_date: date = Field(description="effective date of this transaction (change or cancellation date)")
+    term_start: date = Field(description="selects the rule version in force (rates locked for the term)")
     term_end: date
     channel: str
     attributes: dict[str, str | None]
@@ -322,6 +353,10 @@ class Transaction(_Model):
     def _dates(self) -> Transaction:
         if self.term_end <= self.term_start:
             raise ValueError("term_end must be after term_start")
+        if self.txn_type in (TxnType.ENDORSEMENT, TxnType.CANCELLATION) and not (
+            self.term_start <= self.txn_date < self.term_end
+        ):
+            raise ValueError("a mid-term change or cancellation must fall inside the term")
         return self
 
     def row_hash(self) -> str:
