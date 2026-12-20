@@ -13,9 +13,10 @@ Code does everything else: the calculator, the gate call, and what the agent is 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -40,6 +41,37 @@ REPLY_SYSTEM = (
     "say the price needs a quick check by the pricing team before it can be confirmed, and that they will hear "
     "back. If the status says NEED DETAILS, ask only for the missing details. Never promise approval."
 )
+
+
+_NUM = re.compile(r"(?<![\d.])\d[\d,]*(?:\.\d+)?")
+
+
+def _numbers(text: str) -> set[str]:
+    out = set()
+    for m in _NUM.finditer(text):
+        try:
+            out.add(format(Decimal(m.group().replace(",", "")).normalize(), "f"))
+        except InvalidOperation:
+            pass
+    return out
+
+
+def _word_reply(facts: dict, llm, template: str) -> tuple[str, bool, str]:
+    """The insurer's own control on its agent: the model words the reply, but any number not among the facts
+    rejects it and the template goes out instead. (Same idea as RateAttest's narration check; the insurer
+    simulator keeps its own copy because it never imports RateAttest.)"""
+    if llm is None or not llm.available:
+        return template, False, "no model configured: template used"
+    allowed = set().union(*(_numbers(str(v)) for v in facts.values()))
+    try:
+        reply = llm.complete(REPLY_SYSTEM, "Facts:\n" + "\n".join(f"- {k}: {v}" for k, v in facts.items()),
+                             purpose="agent_reply", max_tokens=2048)
+    except Exception as exc:  # LLMError or network
+        return template, False, f"model unavailable ({exc}); template used"
+    bad = sorted(_numbers(reply.text) - allowed)
+    if bad:
+        return template, False, f"model reply had numbers not in the facts ({', '.join(bad)}); template used"
+    return reply.text, True, ""
 
 
 class Inputs(BaseModel):
@@ -95,9 +127,8 @@ def _extract(message: str, llm) -> tuple[Inputs, str, list[str]]:
 
 def run_turn(message: str, llm, gate: Callable[[dict], dict], *, buggy: bool = True,
              form: Inputs | None = None, today: date | None = None) -> Turn:
-    """One customer message -> one agent reply. `gate` is RateAttest's Quote Gate (request dict -> answer dict)."""
-    from rateattest.narrate import _draft  # the number check: the model may only repeat numbers it was given
-
+    """One customer message -> one agent reply. `gate` is RateAttest's Quote Gate (request dict -> answer dict),
+    passed in by the caller: the insurer calls it as an outside service."""
     if form is not None:
         inputs, by, notes = form, "form", []
     else:
@@ -130,8 +161,7 @@ def run_turn(message: str, llm, gate: Callable[[dict], dict], *, buggy: bool = T
             facts = {"status": "ON HOLD", **cover}
             template = ("Thank you. Before I can confirm a price, our pricing team needs to check this quote. "
                         "You will hear back shortly.")
-    d = _draft(facts, REPLY_SYSTEM, "agent_reply", llm, template)
-    turn.reply, turn.reply_by_model = d.text, d.by_model
-    if d.note:
-        turn.notes.append(d.note)
+    turn.reply, turn.reply_by_model, note = _word_reply(facts, llm, template)
+    if note:
+        turn.notes.append(note)
     return turn
