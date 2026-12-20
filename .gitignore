@@ -1,0 +1,27 @@
+# Private product-journey notes: never committed
+journey/
+
+# Environment and secrets
+.env
+.venv/
+
+# Generated data (reproducible from the seeded generators)
+data/exports/*
+!data/exports/.gitkeep
+answer_key/
+*.sqlite
+*.db
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+*.egg-info/
+dist/
+build/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
