@@ -16,8 +16,8 @@ approved rules and gives each transaction one of three results: **Verified**, **
 | Step | Component | Status |
 |---|---|---|
 | 1 | Project foundation and data model | done |
-| 2 | Synthetic data (Book A loan-linked, Book B motor) and Rule Book | next |
-| 3 | Independent Recalculation Engine | planned |
+| 2 | Synthetic data (Book A loan-linked, Book B motor) and Rule Book | done |
+| 3 | Independent Recalculation Engine | next |
 | 4 | Three-way classification | planned |
 | 5 | Investigation and historical impact | planned |
 | 6 | Remediation cases and verification | planned |
@@ -30,6 +30,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Python 3.12.
 
 ```bash
 uv sync
+uv run python -m insurer_sim.generate   # writes data/exports/ and answer_key/ (seed 2026)
 uv run pytest
 ```
 
@@ -40,10 +41,14 @@ src/rateattest/     the product (never imports insurer_sim)
   money.py          Decimal conversion and the single rounding function
   schemas.py        data model: rules, transactions, traces, results
   db.py             SQLite schema and storage
-insurer_sim/        the simulated insurer: synthetic exports, planted bugs, hidden answer key (Step 2)
-data/sources/       approved source documents (rate tables as PDF)
-data/rulebook/      signed-off rule versions (JSON)
-data/exports/       generated transaction exports (not committed; reproducible from a seed)
+  rulebook.py       load, line up, select by date, sign off and hash rule versions
+  ingest.py         read a CSV export into transactions (csv module: values stay exact strings)
+insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
+                    the generator and the hidden answer key. RateAttest never imports it.
+data/sources/       approved source documents as PDF (Step 8)
+data/rulebook/      rule versions transcribed from the filings (JSON, draft until signed off)
+data/exports/       generated transaction exports (not committed; reproducible from the seed)
+answer_key/         generated truth for scoring only (not committed; never read by RateAttest)
 tests/              pytest + hypothesis
 ```
 
@@ -75,6 +80,23 @@ after. The final step's value is the expected premium.
 **Classification result.** Exactly one of the three results per transaction per run, enforced by the
 model and by the database primary key. *Unable to Verify* must name what is missing and may not carry
 a recomputed premium.
+
+## Synthetic books
+
+| Book | What | Size | Rule versions |
+|---|---|---|---|
+| A | Loan-linked cover, India, modelled on the IRDAI order against HDFC ERGO (Dec 2026) | ~20,600 policies, FY2017-18 to Dec 2025 | 1 (rate per 1,000 by loan type and tenure band) |
+| B | Personal motor, California-style, modelled on Auto & General, Sompo and Occidental | ~4,000 policies, ~9,200 transactions, Dec 2022 to Dec 2025 | 3 (v2 +6%, v3 the 28.8% cut from 1 Aug 2024) |
+
+Planted scenarios (proposal Table 9): unfiled 1.70/1.20 loading (1), online discount dropped on mid-term
+changes (2), rate cut not applied (3), territory T3 priced as T4 (4), valid endorsements (5, 6),
+documented underwriting discretion (7), rounding inside tolerance (8), missing attributes and dates
+with no rule (9), cancellations in the affected segment (10), a segment still wrong after the fix and
+a refund file with a missed, short, duplicate and unlisted payment (11).
+
+**Pricing conventions.** The rule version in force on the term start prices every transaction in that
+term. An export row's premium is the full-term premium in force after that transaction; a
+cancellation row shows the premium the insurer kept (pro rata by days). `term_end` is exclusive.
 
 ## Design rules
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "rateattest"
 FORBIDDEN_MODULES = {"insurer_sim"}
-FORBIDDEN_STRINGS = ("insurer_sim", "production_config")
+FORBIDDEN_STRINGS = ("insurer_sim", "production_config", "answer_key")
 
 
 def _python_files():
@@ -43,4 +43,17 @@ def test_package_code_does_not_reference_insurer_paths():
                 # Docstrings may explain the rule; only executable string values count.
                 if any(s in node.value for s in FORBIDDEN_STRINGS) and "\n" not in node.value:
                     offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, offenders
+
+
+def test_insurer_simulator_never_imports_rateattest():
+    # The simulated insurer is built separately too, so the two pricing implementations
+    # can cross-check each other (Step 3).
+    sim = PACKAGE.parents[1] / "insurer_sim"
+    offenders = []
+    for path in sorted(sim.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+                [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+            offenders += [f"{path.name}:{node.lineno}" for n in names if n.split(".")[0] == "rateattest"]
     assert not offenders, offenders
