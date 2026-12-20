@@ -10,6 +10,7 @@ Cases, approvals and the evidence chain are added in Steps 6 and 7.
 from __future__ import annotations
 
 import sqlite3
+import zlib
 from pathlib import Path
 
 from rateattest.schemas import (
@@ -77,7 +78,7 @@ CREATE TABLE IF NOT EXISTS calc_traces (
     transaction_id  TEXT NOT NULL REFERENCES transactions (transaction_id),
     rule_version_id TEXT NOT NULL REFERENCES rule_versions (rule_version_id),
     expected_premium TEXT NOT NULL,
-    content_json    TEXT NOT NULL,
+    content_zlib    BLOB NOT NULL,              -- zlib-compressed canonical JSON (traces are ~10x smaller)
     PRIMARY KEY (run_id, transaction_id)
 );
 
@@ -199,11 +200,22 @@ def save_run(conn: sqlite3.Connection, run: Run) -> None:
 
 def save_trace(conn: sqlite3.Connection, run_id: str, trace: CalculationTrace) -> None:
     conn.execute(
-        """INSERT INTO calc_traces (run_id, transaction_id, rule_version_id, expected_premium, content_json)
+        """INSERT INTO calc_traces (run_id, transaction_id, rule_version_id, expected_premium, content_zlib)
            VALUES (?, ?, ?, ?, ?)""",
-        (run_id, trace.transaction_id, trace.rule_version_id, str(trace.expected_premium), trace.canonical_json()),
+        (run_id, trace.transaction_id, trace.rule_version_id, str(trace.expected_premium), _pack(trace)),
     )
     conn.commit()
+
+
+def _pack(trace: CalculationTrace) -> bytes:
+    return zlib.compress(trace.canonical_json().encode("utf-8"), 6)
+
+
+def load_trace(conn: sqlite3.Connection, run_id: str, transaction_id: str) -> CalculationTrace | None:
+    row = conn.execute(
+        "SELECT content_zlib FROM calc_traces WHERE run_id = ? AND transaction_id = ?", (run_id, transaction_id)
+    ).fetchone()
+    return None if row is None else CalculationTrace.model_validate_json(zlib.decompress(row["content_zlib"]))
 
 
 def save_result(conn: sqlite3.Connection, res: ClassificationResult) -> None:
@@ -230,3 +242,66 @@ def load_results(conn: sqlite3.Connection, run_id: str) -> list[ClassificationRe
         "SELECT content_json FROM results WHERE run_id = ? ORDER BY transaction_id", (run_id,)
     )
     return [ClassificationResult.model_validate_json(r["content_json"]) for r in rows]
+
+
+# --- bulk writes and Rule Book sync (Step 4) -------------------------------- #
+
+
+def save_run_outputs(
+    conn: sqlite3.Connection, results: list[ClassificationResult], traces: list[tuple[str, CalculationTrace]]
+) -> None:
+    """Write a whole run's results and traces in one transaction."""
+    with conn:
+        conn.executemany(
+            """INSERT INTO calc_traces (run_id, transaction_id, rule_version_id, expected_premium, content_zlib)
+               VALUES (?, ?, ?, ?, ?)""",
+            [(run_id, t.transaction_id, t.rule_version_id, str(t.expected_premium), _pack(t))
+             for run_id, t in traces],
+        )
+        conn.executemany(
+            """INSERT INTO results (run_id, transaction_id, result, reason_code, premium_charged,
+                                    expected_premium, difference, content_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [(r.run_id, r.transaction_id, r.result.value, r.reason_code, str(r.premium_charged),
+              None if r.expected_premium is None else str(r.expected_premium),
+              None if r.difference is None else str(r.difference), r.canonical_json())
+             for r in results],
+        )
+
+
+def upsert_transactions(conn: sqlite3.Connection, txns: list[Transaction]) -> int:
+    """Insert new transactions; an existing id must have the same row hash. Returns how many were new."""
+    existing = {r["transaction_id"]: r["row_hash"] for r in conn.execute("SELECT transaction_id, row_hash FROM transactions")}
+    new = []
+    for t in txns:
+        if t.transaction_id in existing:
+            if existing[t.transaction_id] != t.row_hash():
+                raise ValueError(f"transaction {t.transaction_id} changed since it was first loaded")
+        else:
+            new.append(t)
+    if new:
+        save_transactions(conn, new)
+    return len(new)
+
+
+def sync_rulebook(conn: sqlite3.Connection, versions: list[RuleVersion]) -> None:
+    """Add rule versions from the Rule Book files that the database does not have yet.
+
+    A version already in the database is kept as it is there (it may have been signed off).
+    """
+    have = {r["rule_version_id"] for r in conn.execute("SELECT rule_version_id FROM rule_versions")}
+    for v in versions:
+        if v.rule_version_id not in have:
+            save_rule_version(conn, v)
+
+
+def record_sign_off(conn: sqlite3.Connection, signed: RuleVersion) -> None:
+    """Store a signed-off copy of a draft. The database trigger stops any later edit."""
+    cur = conn.execute(
+        "UPDATE rule_versions SET status = ?, content_json = ?, content_hash = ? "
+        "WHERE rule_version_id = ? AND status = 'draft'",
+        (signed.status.value, signed.canonical_json(), signed.content_hash(), signed.rule_version_id),
+    )
+    if cur.rowcount != 1:
+        raise ValueError(f"{signed.rule_version_id} is not a draft in the database")
+    conn.commit()
