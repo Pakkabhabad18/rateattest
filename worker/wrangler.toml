@@ -1,0 +1,14 @@
+name = "rateattest-ai"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGINS = "https://pakkabhabad18.github.io,http://localhost:8611"
+DAILY_CALLS = "600"
+CLIENT_DAILY_CALLS = "40"
+
+[[d1_databases]]
+binding = "USAGE"
+database_name = "rateattest-ai-usage"
+database_id = "f247bd25-0eac-4a26-b21a-440281f86293"
