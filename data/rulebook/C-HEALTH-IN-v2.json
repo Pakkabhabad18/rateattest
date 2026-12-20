@@ -1,0 +1,447 @@
+{
+  "rule_version_id": "C-HEALTH-IN-v2",
+  "product_id": "C-HEALTH",
+  "jurisdiction": "IN",
+  "version": 2,
+  "effective_from": "2025-04-01",
+  "effective_to": null,
+  "currency": "INR",
+  "required_attributes": [
+    "age",
+    "sum_insured_tier",
+    "zone"
+  ],
+  "tolerance": "1",
+  "legitimate_events": [],
+  "collection_window": {
+    "code": "RENEWAL_ADVANCE_90D",
+    "collected_attribute": "premium_collected_date",
+    "max_days_before_start": 90,
+    "txn_types": [
+      "renewal"
+    ],
+    "citation": {
+      "document": "IRDAI (Health Insurance) Regulations, proviso to Reg. 13(iii)",
+      "page": 1,
+      "locator": "Renewal premium not to be collected more than 90 days before the renewal date; IRDAI cautioned Star Health on this in its final order of 20 Nov 2026 (IRDAI/E&C/ORD/MISC/153/11/2026)",
+      "quote": ""
+    }
+  },
+  "cancellation_basis": "pro_rata",
+  "status": "draft",
+  "sign_off": null,
+  "source": {
+    "document": "bookC_health_premium_chart_v2.pdf",
+    "page": 1,
+    "locator": "Individual health (indemnity) premium chart, version 2, effective 2025-04-01",
+    "quote": ""
+  },
+  "steps": [
+    {
+      "op": "derive_band",
+      "source_attribute": "age",
+      "target_attribute": "age_band",
+      "bands": [
+        {
+          "lower": "18",
+          "upper": "35",
+          "label": "18-35"
+        },
+        {
+          "lower": "36",
+          "upper": "45",
+          "label": "36-45"
+        },
+        {
+          "lower": "46",
+          "upper": "55",
+          "label": "46-55"
+        },
+        {
+          "lower": "56",
+          "upper": "59",
+          "label": "56-59"
+        },
+        {
+          "lower": "60",
+          "upper": "65",
+          "label": "60-65"
+        },
+        {
+          "lower": "66",
+          "upper": "70",
+          "label": "66-70"
+        },
+        {
+          "lower": "71",
+          "upper": "99",
+          "label": "71+"
+        }
+      ],
+      "citation": {
+        "document": "bookC_health_premium_chart_v2.pdf",
+        "page": 2,
+        "locator": "Table 1 row headings (age at renewal)",
+        "quote": ""
+      }
+    },
+    {
+      "op": "derive_band",
+      "source_attribute": "age",
+      "target_attribute": "age_group",
+      "bands": [
+        {
+          "lower": "18",
+          "upper": "59",
+          "label": "under_60"
+        },
+        {
+          "lower": "60",
+          "upper": "99",
+          "label": "senior"
+        }
+      ],
+      "citation": {
+        "document": "IRDAI/HLT/CIR/MISC/27/1/2025",
+        "page": 1,
+        "locator": "IRDAI circular, 30 Jan 2025: premium revision for senior citizens (60+) under individual indemnity health products limited to 10% a year without prior consultation with IRDAI",
+        "quote": ""
+      }
+    },
+    {
+      "op": "base_rate",
+      "dimensions": [
+        "age_band",
+        "sum_insured_tier"
+      ],
+      "rows": [
+        {
+          "keys": [
+            "18-35",
+            "5L"
+          ],
+          "rate": "6700",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 18-35, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "18-35",
+            "10L"
+          ],
+          "rate": "9100",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 18-35, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "18-35",
+            "25L"
+          ],
+          "rate": "12700",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 18-35, sum insured 25L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "36-45",
+            "5L"
+          ],
+          "rate": "8700",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 36-45, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "36-45",
+            "10L"
+          ],
+          "rate": "11800",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 36-45, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "36-45",
+            "25L"
+          ],
+          "rate": "16600",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 36-45, sum insured 25L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "46-55",
+            "5L"
+          ],
+          "rate": "13600",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 46-55, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "46-55",
+            "10L"
+          ],
+          "rate": "18300",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 46-55, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "46-55",
+            "25L"
+          ],
+          "rate": "25700",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 46-55, sum insured 25L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "56-59",
+            "5L"
+          ],
+          "rate": "19200",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 56-59, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "56-59",
+            "10L"
+          ],
+          "rate": "25800",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 56-59, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "56-59",
+            "25L"
+          ],
+          "rate": "36300",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 56-59, sum insured 25L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "60-65",
+            "5L"
+          ],
+          "rate": "34300",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 60-65, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "60-65",
+            "10L"
+          ],
+          "rate": "45900",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 60-65, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "60-65",
+            "25L"
+          ],
+          "rate": "64700",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 60-65, sum insured 25L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "66-70",
+            "5L"
+          ],
+          "rate": "49900",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 66-70, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "66-70",
+            "10L"
+          ],
+          "rate": "66900",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 66-70, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "66-70",
+            "25L"
+          ],
+          "rate": "94200",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 66-70, sum insured 25L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "71+",
+            "5L"
+          ],
+          "rate": "69700",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 71+, sum insured 5L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "71+",
+            "10L"
+          ],
+          "rate": "93300",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 71+, sum insured 10L",
+            "quote": ""
+          }
+        },
+        {
+          "keys": [
+            "71+",
+            "25L"
+          ],
+          "rate": "131400",
+          "citation": {
+            "document": "bookC_health_premium_chart_v2.pdf",
+            "page": 2,
+            "locator": "Table 1, age 71+, sum insured 25L",
+            "quote": ""
+          }
+        }
+      ]
+    },
+    {
+      "op": "factor",
+      "name": "zone",
+      "attribute": "zone",
+      "values": {
+        "Z1": "1.10",
+        "Z2": "1.00",
+        "Z3": "0.90"
+      },
+      "citation": {
+        "document": "bookC_health_premium_chart_v2.pdf",
+        "page": 3,
+        "locator": "Table 2, zone factors",
+        "quote": ""
+      }
+    },
+    {
+      "op": "cap_increase",
+      "code": "IRDAI_SENIOR_10PCT",
+      "prior_attribute": "prior_premium",
+      "max_increase": "0.10",
+      "unit": "1",
+      "conditions": [
+        {
+          "attribute": "txn_type",
+          "any_of": [
+            "renewal"
+          ]
+        },
+        {
+          "attribute": "age_group",
+          "any_of": [
+            "senior"
+          ]
+        }
+      ],
+      "citation": {
+        "document": "IRDAI/HLT/CIR/MISC/27/1/2025",
+        "page": 1,
+        "locator": "IRDAI circular, 30 Jan 2025: premium revision for senior citizens (60+) under individual indemnity health products limited to 10% a year without prior consultation with IRDAI",
+        "quote": ""
+      }
+    },
+    {
+      "op": "round",
+      "unit": "1",
+      "citation": {
+        "document": "bookC_health_premium_chart_v2.pdf",
+        "page": 3,
+        "locator": "Section 4, premiums in whole rupees",
+        "quote": ""
+      }
+    }
+  ]
+}

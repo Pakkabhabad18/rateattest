@@ -64,7 +64,7 @@ from rateattest.source_reader import DOCUMENTS, read_source  # noqa: E402
 from rateattest.verify import load_refunds_paid  # noqa: E402
 
 EXPORTS = BASE / "data" / "exports"
-MAIN_EXPORTS = [EXPORTS / "bookA_export.csv", EXPORTS / "bookB_export.csv"]
+MAIN_EXPORTS = [EXPORTS / "bookA_export.csv", EXPORTS / "bookB_export.csv", EXPORTS / "bookC_export.csv"]
 POSTFIX = EXPORTS / "bookA_export_postfix.csv"
 REFUNDS = {"A-LOAN": EXPORTS / "bookA_refunds_paid.csv", "B-MOTOR": EXPORTS / "bookB_refunds_paid.csv"}
 RUN_ID = "R-DEMO"
@@ -73,7 +73,7 @@ RUN_ID = "R-DEMO"
 # --------------------------------------------------------------------------- workspace
 
 
-@st.cache_resource(show_spinner="Preparing the demo: generating insurer data and running the engine on 30,481 "
+@st.cache_resource(show_spinner="Preparing the demo: generating insurer data and running the engine on 41,012 "
                                 "transactions (about 15 s, once)")
 def base_workspace() -> dict:
     """Built once per server: synthetic data, a drafts-only DB, and a ready-run DB."""
@@ -178,8 +178,10 @@ def page_home(conn):
     st.title("RateAttest")
     st.markdown(
         "**Independent proof that every premium charged matches the approved rate**, and a controlled path to "
-        "fix and refund when it doesn't. This prototype runs the real engine on two synthetic insurance books "
-        "(an Indian loan-linked credit product and a California motor product) with planted pricing errors.")
+        "fix and refund when it doesn't. This prototype runs the real engine on three synthetic insurance books "
+        "(an Indian loan-linked credit product, a California motor product, and Indian individual health "
+        "renewals) with planted errors modelled on real enforcement cases, including the IRDAI rules that capped "
+        "senior citizens' renewal increases at 10% and limit early collection of renewal premium.")
     base = base_workspace()
     run_id = st.session_state.get("run_id")
     c1, c2, c3 = st.columns(3)
@@ -348,6 +350,16 @@ def page_why(conn):
     examples = {
         "Unfiled bank loading (Book A)": "A-T0000001",
     }
+    for label, sql in [("Senior cap not applied (Book C)",
+                        "SELECT r.transaction_id FROM results r JOIN transactions t USING (transaction_id) WHERE "
+                        "r.run_id=? AND t.product_id='C-HEALTH' AND r.reason_code='no_approved_basis' "
+                        "ORDER BY r.transaction_id LIMIT 1 OFFSET 3"),
+                       ("Collected too early (Book C)",
+                        "SELECT transaction_id FROM results WHERE run_id=? AND reason_code='collected_too_early' "
+                        "ORDER BY transaction_id LIMIT 1 OFFSET 3")]:
+        r = conn.execute(sql, (run_id,)).fetchone()
+        if r:
+            examples[label] = r[0]
     for label, reason in [("Stale rate version (Book B)", "no_approved_basis"), ("Underwriter discretion, explained", "explained"),
                           ("Missing data: Unable to Verify", "missing_attribute")]:
         r = conn.execute("SELECT transaction_id FROM results WHERE run_id=? AND reason_code=? ORDER BY transaction_id "
@@ -416,8 +428,17 @@ def page_cases(conn):
         if act == "dismiss":
             note = st.text_input("Reason for dismissal (required)")
         if act == "report_fix":
-            fix_date = st.date_input("Fix effective from", value=date(2025, 10, 1) if case.product_id == "A-LOAN" else date(2024, 12, 1))
+            fix_date = st.date_input("Fix effective from", value={"A-LOAN": date(2025, 10, 1), "B-MOTOR": date(2024, 12, 1)}.get(case.product_id, date(2026, 4, 1)))
             change_ref = st.text_input("Insurer's change reference", "CHG-4471")
+        rate, rate_to = Decimal(0), None
+        if act == "prepare_remediation":
+            court = case.pattern == "cap_not_applied"
+            pct = st.number_input("Interest, % a year (simple)", 0.0, 24.0, 9.0 if court else 0.0, 0.5,
+                                  help="Set by the approver. The Bombay HC ordered 9% a year on the Universal Sompo "
+                                       "senior-citizen refunds (27 Nov 2026).")
+            rate = Decimal(str(pct)) / 100
+            if rate:
+                rate_to = st.date_input("Interest up to", value=date(2026, 12, 31))
         if act == "verify_fix":
             st.caption("Verification uses the insurer's newer export (transactions after the fix) and the file of "
                        "refunds actually paid.")
@@ -432,7 +453,7 @@ def page_cases(conn):
                     cm.dismiss(cid, w, note)
                 elif act == "prepare_remediation":
                     txns, results, versions = engine_inputs(st.session_state.db_path, case.run_id, 0)
-                    cm.prepare_remediation(cid, w, txns, results, versions)
+                    cm.prepare_remediation(cid, w, txns, results, versions, rate, rate_to)
                 elif act == "approve_remediation":
                     cm.approve_remediation(cid, w)
                 elif act == "report_fix":
@@ -443,7 +464,9 @@ def page_cases(conn):
                     if case.product_id == "B-MOTOR":
                         txns, _, _ = engine_inputs(st.session_state.db_path, case.run_id, 0)
                         new = [t for t in txns if t.product_id == "B-MOTOR"]
-                    _, fwd, ref = cm.verify_fix(cid, new, versions, load_refunds_paid(REFUNDS[case.product_id]))
+                    # Book C has no refund-paid export yet: every approved refund shows as not paid
+                    paid = load_refunds_paid(REFUNDS[case.product_id]) if case.product_id in REFUNDS else []
+                    _, fwd, ref = cm.verify_fix(cid, new, versions, paid)
                     st.session_state[f"verify_{cid}"] = (fwd, ref)
                 elif act == "close":
                     cm.close(cid, w)
@@ -490,7 +513,7 @@ def page_cases(conn):
     if case.worksheet and b.button("Draft a customer letter (first policy)") and ai_budget_ok():
         st.session_state.ai_calls += 1
         row = case.worksheet["rows"][0]
-        cur = "INR" if case.product_id == "A-LOAN" else "USD"
+        cur = "USD" if case.product_id == "B-MOTOR" else "INR"
         with st.spinner("Asking the model..."):
             d = letter_for_policy(case, row["policy_id"], row["refund"], row["interest"], cur, llm_for_session(conn))
         st.session_state[f"letter_{cid}"] = d

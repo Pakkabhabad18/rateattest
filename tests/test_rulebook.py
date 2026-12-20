@@ -16,7 +16,8 @@ def book():
 
 
 def test_rulebook_loads_and_lines_up(book):
-    assert sorted(v.rule_version_id for v in book) == ["A-LOAN-IN-v1", "B-MOTOR-CA-v1", "B-MOTOR-CA-v2", "B-MOTOR-CA-v3"]
+    assert sorted(v.rule_version_id for v in book) == ["A-LOAN-IN-v1", "B-MOTOR-CA-v1", "B-MOTOR-CA-v2", "B-MOTOR-CA-v3",
+                                                         "C-HEALTH-IN-v1", "C-HEALTH-IN-v2"]
     assert check_versions(book) == []
 
 

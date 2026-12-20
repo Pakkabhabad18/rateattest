@@ -41,6 +41,37 @@ MOTOR_DISCOUNTS = [  # applied in this order
 MOTOR_MIN_PREMIUM = D("450.00")
 MOTOR_ROUND = D("0.01")
 
+# ---------------- Book C: individual indemnity health, India ----------------
+# version -> (effective_from, annual premium by age band and sum-insured tier). v2 is a large revision for
+# ages 60+ (40% to 75%, like the Universal Sompo hike the Bombay HC struck down on 27 Nov 2026).
+HEALTH_AGE_BANDS = [(18, 35, "18-35"), (36, 45, "36-45"), (46, 55, "46-55"), (56, 59, "56-59"),
+                    (60, 65, "60-65"), (66, 70, "66-70"), (71, 99, "71+")]
+HEALTH_VERSIONS = {
+    1: (date(2021, 4, 1), {
+        "18-35": {"5L": D("6200"), "10L": D("8400"), "25L": D("11800")},
+        "36-45": {"5L": D("8100"), "10L": D("10900"), "25L": D("15400")},
+        "46-55": {"5L": D("12600"), "10L": D("16900"), "25L": D("23800")},
+        "56-59": {"5L": D("17800"), "10L": D("23900"), "25L": D("33600")},
+        "60-65": {"5L": D("24500"), "10L": D("32800"), "25L": D("46200")},
+        "66-70": {"5L": D("31200"), "10L": D("41800"), "25L": D("58900")},
+        "71+": {"5L": D("39800"), "10L": D("53300"), "25L": D("75100")},
+    }),
+    2: (date(2025, 4, 1), {
+        "18-35": {"5L": D("6700"), "10L": D("9100"), "25L": D("12700")},
+        "36-45": {"5L": D("8700"), "10L": D("11800"), "25L": D("16600")},
+        "46-55": {"5L": D("13600"), "10L": D("18300"), "25L": D("25700")},
+        "56-59": {"5L": D("19200"), "10L": D("25800"), "25L": D("36300")},
+        "60-65": {"5L": D("34300"), "10L": D("45900"), "25L": D("64700")},
+        "66-70": {"5L": D("49900"), "10L": D("66900"), "25L": D("94200")},
+        "71+": {"5L": D("69700"), "10L": D("93300"), "25L": D("131400")},
+    }),
+}
+HEALTH_ZONE_FACTOR = {"Z1": D("1.10"), "Z2": D("1.00"), "Z3": D("0.90")}
+HEALTH_SENIOR_AGE = 60
+HEALTH_SENIOR_CAP = D("0.10")  # IRDAI/HLT/CIR/MISC/27/1/2025: at most 10% a year for ages 60+
+HEALTH_MAX_EARLY_DAYS = 90  # renewal premium no more than 90 days before the renewal date
+HEALTH_ROUND = D("1")
+
 # ---------------- Planted bugs (the hidden truth) ----------------
 BUGS = {
     # 1. HDFC ERGO style: unfiled loading on bank-channel loan covers
@@ -56,4 +87,8 @@ BUGS = {
     "stale_version": {"from": date(2024, 8, 1), "until": date(2024, 12, 1), "used_version": 2},
     # 4. Occidental style: data load maps territory T3 to T4's base rate for a period
     "wrong_factor": {"territory": "T3", "priced_as": "T4", "from": date(2025, 1, 15), "until": date(2025, 7, 1)},
+    # 5. Universal Sompo style: from the v2 revision, senior renewals charged the full new rate (cap not applied)
+    "cap_not_applied": {"from": date(2025, 4, 1)},
+    # 6. Star Health style: online renewals could be paid more than 90 days early (a validation gap)
+    "early_collection": {"from": date(2025, 7, 1), "channel": "online", "share": 0.35, "days": (91, 150)},
 }

@@ -76,3 +76,27 @@ def price_motor(
     p = p * discretion
     p = max(p, cfg.MOTOR_MIN_PREMIUM)
     return _round(p, cfg.MOTOR_ROUND)
+
+
+# ---------------- Book C ----------------
+
+
+def health_version_for(term_start: date) -> int:
+    version = None
+    for v, (eff, _) in sorted(cfg.HEALTH_VERSIONS.items()):
+        if term_start >= eff:
+            version = v
+    if version is None:
+        raise ValueError(f"no health rates for {term_start}")
+    return version
+
+
+def price_health(version: int, age: int, tier: str, zone: str, prior: Decimal | None = None,
+                 renewal: bool = False, apply_cap: bool = True) -> Decimal:
+    """Annual premium. For a renewal of someone aged 60+, at most prior x 1.10 (rounded down to the rupee)."""
+    p = cfg.HEALTH_VERSIONS[version][1][_band(age, cfg.HEALTH_AGE_BANDS)][tier]
+    p = p * cfg.HEALTH_ZONE_FACTOR[zone]
+    if renewal and age >= cfg.HEALTH_SENIOR_AGE and apply_cap:
+        cap = (prior * (1 + cfg.HEALTH_SENIOR_CAP)).quantize(cfg.HEALTH_ROUND, rounding="ROUND_FLOOR")
+        p = min(p, cap)
+    return _round(p, cfg.HEALTH_ROUND)

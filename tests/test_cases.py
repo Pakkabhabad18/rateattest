@@ -26,7 +26,8 @@ def ctx(main_run):
 
 def test_cases_open_in_detected(ctx):
     cm, cases, *_ = ctx
-    assert set(cases) == {"unfiled_loading", "discount_dropped", "stale_version", "wrong_factor"}
+    assert set(cases) == {"unfiled_loading", "discount_dropped", "stale_version", "wrong_factor", "cap_not_applied",
+                          "early_collection"}
     assert all(c.state == "detected" for c in cases.values())
 
 

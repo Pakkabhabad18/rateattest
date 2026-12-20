@@ -9,6 +9,7 @@ Writes
     <out>/data/exports/bookB_export.csv          Book B, 2022-12 to 2025-12
     <out>/data/exports/bookA_refunds_paid.csv    refunds the insurer says it paid (scenario 11, with planted errors)
     <out>/data/exports/bookB_refunds_paid.csv    refunds paid for the Book B stale-version case (all correct)
+    <out>/data/exports/bookC_export.csv          Book C, Indian individual health, Apr 2021 to Mar 2026
     <out>/answer_key/transactions.csv            truth for every transaction (scoring only)
     <out>/answer_key/policy_refunds.csv          true amount owed per policy and cause
     <out>/answer_key/cases.json                  planted causes: segment, onset, counts, totals
@@ -32,7 +33,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from insurer_sim import production_config as cfg
-from insurer_sim.pricing import motor_version_for, price_loan, price_motor, pro_rata_kept
+from insurer_sim.pricing import (health_version_for, motor_version_for, price_health, price_loan, price_motor,
+                                 pro_rata_kept)
 
 D = Decimal
 DEFAULT_SEED = 2026
@@ -41,11 +43,14 @@ A_START, A_END = date(2017, 4, 1), date(2025, 9, 30)
 A_POST_START, A_POST_END = date(2025, 10, 1), date(2025, 12, 31)
 B_START, B_END = date(2023, 1, 1), date(2025, 12, 31)
 B_LEGACY_START = date(2022, 12, 1)  # before the first filing: no rule (scenario 9)
+C_START, C_NEW_END, C_END = date(2021, 4, 1), date(2025, 3, 31), date(2026, 3, 31)
+N_C = 3_000
 
 N_A, N_A_POST, N_B, N_B_LEGACY = 20_000, 600, 4_000, 40
 
 A_ATTRS = ["loan_type", "tenure_months", "sum_insured"]
 B_ATTRS = ["territory", "driver_age", "score_band", "multi_policy", "claims_3y", "sale_channel", "uw_referral"]
+C_ATTRS = ["age", "sum_insured_tier", "zone", "prior_premium", "premium_collected_date"]
 CORE = ["transaction_id", "policy_id", "product_id", "jurisdiction", "txn_type", "txn_date",
         "term_start", "term_end", "channel", "discounts_recorded", "premium_charged"]
 
@@ -339,12 +344,78 @@ def gen_refunds_paid(rng: random.Random, txns: list[Txn]) -> tuple[list[dict], d
     return rows, planted
 
 
+# --------------------------------------------------------------------------- Book C
+
+
+def _book_c_policy(rng, pid, start) -> list[Txn]:
+    """One individual health policy: new business, then a renewal every year up to the end of the export."""
+    channel = weighted(rng, {"agent": 45, "online": 35, "bank": 20})
+    tier = weighted(rng, {"5L": 40, "10L": 40, "25L": 20})
+    zone = weighted(rng, {"Z1": 30, "Z2": 45, "Z3": 25})
+    age = rng.choice([rng.randint(25, 45), rng.randint(46, 59), rng.randint(55, 76)])
+    cap_bug, early_bug = cfg.BUGS["cap_not_applied"], cfg.BUGS["early_collection"]
+    txns, prior, term_start, first = [], None, start, True
+    while term_start <= C_END:
+        term_end = add_months(term_start, 12)
+        renewal = not first
+        v = health_version_for(term_start)
+        expected = price_health(v, age, tier, zone, prior, renewal)
+        senior_renewal = renewal and age >= cfg.HEALTH_SENIOR_AGE
+        uncapped = price_health(v, age, tier, zone, prior, renewal, apply_cap=False)
+        buggy = senior_renewal and term_start >= cap_bug["from"] and uncapped > expected
+        charged = uncapped if buggy else expected
+
+        collected, early = None, False
+        if renewal:
+            days = 90 if rng.random() < 0.03 else rng.randint(0, 60)  # 90 exactly is allowed (look-alike)
+            if (not buggy and channel == early_bug["channel"] and term_start >= early_bug["from"]
+                    and rng.random() < early_bug["share"]):
+                days, early = rng.randint(*early_bug["days"]), True
+            collected = term_start - timedelta(days=days)
+        miss_prior = senior_renewal and not buggy and not early and rng.random() < 0.01
+        miss_date = renewal and not senior_renewal and not early and rng.random() < 0.004
+        attrs = {"age": str(age), "sum_insured_tier": tier, "zone": zone,
+                 "prior_premium": None if (prior is None or miss_prior) else str(prior),
+                 "premium_collected_date": None if (collected is None or miss_date) else collected.isoformat()}
+        # The export dates a renewal by its renewal date; when it was paid is the premium_collected_date column.
+        t = Txn("C", pid, "renewal" if renewal else "new", term_start, term_start, term_end, channel, attrs, [],
+                charged, expected, "", "", file="bookC_export.csv")
+        if miss_prior:
+            t.result, t.reason, t.missing, t.scenario, t.true_expected = ("Unable to Verify", "missing_attribute",
+                                                                          ["prior_premium"], 9, None)
+        elif miss_date:
+            # the amount can be priced; only the timing cannot be checked, so the approved premium stays in the key
+            t.result, t.reason, t.missing, t.scenario = ("Unable to Verify", "missing_attribute",
+                                                         ["premium_collected_date"], 9)
+        elif buggy:
+            t.result, t.reason, t.cause, t.scenario, t.owed = ("Discrepancy", "no_approved_basis", "cap_not_applied",
+                                                               12, charged - expected)
+        elif early:
+            t.result, t.reason, t.cause, t.scenario = "Discrepancy", "collected_too_early", "early_collection", 13
+        else:
+            t.result, t.reason = "Verified", "match"
+            if renewal and days == 90:
+                t.scenario = 14  # look-alike: collected exactly at the 90-day limit
+            elif senior_renewal and uncapped > expected:
+                t.scenario = 15  # look-alike: a big rise for a senior, correctly capped at 10%
+        txns.append(t)
+        prior, age, term_start, first = charged, age + 1, term_end, False
+    return txns
+
+
+def gen_book_c(rng: random.Random) -> list[Txn]:
+    txns: list[Txn] = []
+    for i in range(1, N_C + 1):
+        txns += _book_c_policy(rng, f"C{i:07d}", rand_date(rng, C_START, C_NEW_END))
+    return txns
+
+
 # --------------------------------------------------------------------------- writing
 
 
 def _assign_ids(txns: list[Txn]) -> None:
     order = {"new": 0, "renewal": 0, "endorsement": 1, "cancellation": 2}
-    for book in ("A", "B"):
+    for book in ("A", "B", "C"):
         book_txns = sorted((t for t in txns if t.book == book),
                            key=lambda t: (t.txn_date, t.policy_id, order[t.txn_type]))
         for i, t in enumerate(book_txns, start=1):
@@ -362,7 +433,8 @@ def _write_csv(path: Path, header: list[str], rows: list[dict]) -> None:
 def _export_row(t: Txn) -> dict:
     row = {
         "transaction_id": t.transaction_id, "policy_id": t.policy_id,
-        "product_id": "A-LOAN" if t.book == "A" else "B-MOTOR", "jurisdiction": "IN" if t.book == "A" else "CA",
+        "product_id": {"A": "A-LOAN", "B": "B-MOTOR", "C": "C-HEALTH"}[t.book],
+        "jurisdiction": "CA" if t.book == "B" else "IN",
         "txn_type": t.txn_type, "txn_date": t.txn_date.isoformat(), "term_start": t.term_start.isoformat(),
         "term_end": t.term_end.isoformat(), "channel": t.channel, "discounts_recorded": "|".join(t.discounts),
         "premium_charged": str(t.charged),
@@ -377,6 +449,10 @@ def _cases(txns: list[Txn], planted_refund_errors: dict) -> dict:
         "discount_dropped": "mid-term changes on/after 2024-03-01 for online-sold policies; ONLINE discount (12%) removed",
         "stale_version": "new and renewal terms starting 2024-08-01 to 2024-11-30 priced on v2 instead of v3 (28.8% cut)",
         "wrong_factor": "territory T3 terms starting 2025-01-15 to 2025-06-30 priced with T4 base rate",
+        "cap_not_applied": "health renewals of people aged 60+ from 2025-04-01 charged the full v2 rate, above "
+                           "prior premium x 1.10 (IRDAI senior cap)",
+        "early_collection": "online health renewals from 2025-07-01 with premium collected 91-150 days before the "
+                            "renewal date (limit 90)",
     }
     out = {}
     for cause, seg in segments.items():
@@ -393,12 +469,14 @@ def _cases(txns: list[Txn], planted_refund_errors: dict) -> dict:
         }
     out["unfiled_loading"]["refund_export_planted_errors"] = planted_refund_errors
     out["unfiled_loading"]["interest"] = "0 (order summary does not mention interest)"
+    out["cap_not_applied"]["interest"] = "9% a year from payment (Bombay HC, Universal Sompo, 27 Nov 2026)"
     return out
 
 
 def generate(seed: int = DEFAULT_SEED, out: Path = Path(".")) -> dict:
     rng = random.Random(seed)
-    txns = gen_book_a(rng) + gen_book_b(rng)
+    # Book C has its own random stream, so adding it left Books A and B exactly as they were.
+    txns = gen_book_a(rng) + gen_book_b(rng) + gen_book_c(random.Random(seed * 7 + 3))
     _assign_ids(txns)
     refunds, planted = gen_refunds_paid(rng, txns)
 
@@ -412,6 +490,7 @@ def generate(seed: int = DEFAULT_SEED, out: Path = Path(".")) -> dict:
     _write_csv(exports / "bookA_export.csv", a_hdr, [_export_row(t) for t in by_file["bookA_export.csv"]])
     _write_csv(exports / "bookA_export_postfix.csv", a_hdr, [_export_row(t) for t in by_file["bookA_export_postfix.csv"]])
     _write_csv(exports / "bookB_export.csv", b_hdr, [_export_row(t) for t in by_file["bookB_export.csv"]])
+    _write_csv(exports / "bookC_export.csv", CORE + C_ATTRS, [_export_row(t) for t in by_file["bookC_export.csv"]])
     _write_csv(exports / "bookA_refunds_paid.csv", ["payment_id", "policy_id", "amount_paid", "paid_date"], refunds)
     # Book B stale-version case: the insurer pays every refund correctly (lets a case close in the demo)
     b_owed = defaultdict(lambda: D(0))
@@ -449,7 +528,7 @@ def generate(seed: int = DEFAULT_SEED, out: Path = Path(".")) -> dict:
 
 def summary(txns: list[Txn]) -> str:
     lines = []
-    for book in ("A", "B"):
+    for book in ("A", "B", "C"):
         bt = [t for t in txns if t.book == book]
         counts = defaultdict(int)
         for t in bt:

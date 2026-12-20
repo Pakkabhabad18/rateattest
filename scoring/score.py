@@ -26,7 +26,7 @@ def score_run(conn, run_id: str, key_dir: Path = Path("answer_key")) -> dict:
     results = {r.transaction_id: r for r in db.load_results(conn, run_id)}
     rows = [key[t] for t in results]
     planted = [r for r in rows if r["expected_result"] == "Discrepancy"]
-    lookalikes = [r for r in rows if r["scenario"] in {"5", "6", "7", "8"}]
+    lookalikes = [r for r in rows if r["scenario"] in {"5", "6", "7", "8", "14", "15"}]
     should_be_unable = [r for r in rows if r["expected_result"] == "Unable to Verify"]
     got = lambda r: results[r["transaction_id"]]
 
@@ -46,7 +46,7 @@ def score_run(conn, run_id: str, key_dir: Path = Path("answer_key")) -> dict:
         "transactions": len(rows),
         "coverage": f"{len(results)}/{len(rows)}",
         "recall (planted errors found)": f"{found}/{len(planted)}",
-        "false flags on look-alikes 5-8": false_flags_lookalike,
+        "false flags on look-alikes (5-8, 14-15)": false_flags_lookalike,
         "false flags overall": false_flags_all,
         "Unable to Verify correct (and naming the right gap)": f"{unable_right}/{len(should_be_unable)}",
         "Unable to Verify on other rows": unable_extra,

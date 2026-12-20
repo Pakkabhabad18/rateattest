@@ -128,7 +128,8 @@ def full_run(tmp_path_factory):
     db.sync_rulebook(conn, load_rulebook(Path(__file__).resolve().parents[1] / "data" / "rulebook"))
     sign_off_all(conn, "test")
     exports = out / "data" / "exports"
-    paths = [exports / "bookA_export.csv", exports / "bookA_export_postfix.csv", exports / "bookB_export.csv"]
+    paths = [exports / "bookA_export.csv", exports / "bookA_export_postfix.csv", exports / "bookB_export.csv",
+             exports / "bookC_export.csv"]
     summary = run_check(conn, paths, run_id="R-TEST")
     return conn, summary, out, paths
 
@@ -150,5 +151,6 @@ def main_run(tmp_path_factory):
     db.sync_rulebook(conn, load_rulebook(Path(__file__).resolve().parents[1] / "data" / "rulebook"))
     sign_off_all(conn, "test")
     exports = out / "data" / "exports"
-    summary = run_check(conn, [exports / "bookA_export.csv", exports / "bookB_export.csv"], run_id="R-MAIN")
+    summary = run_check(conn, [exports / "bookA_export.csv", exports / "bookB_export.csv", exports / "bookC_export.csv"],
+                        run_id="R-MAIN")
     return conn, summary, out

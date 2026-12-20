@@ -92,7 +92,7 @@ def test_full_run_scores_perfectly(full_run):
     conn, summary, out, paths = full_run
     assert summary.coverage == 1.0
     metrics = score_run(conn, "R-TEST", out / "answer_key")
-    assert metrics["false flags on look-alikes 5-8"] == 0
+    assert metrics["false flags on look-alikes (5-8, 14-15)"] == 0
     assert metrics["pass"], metrics
 
 

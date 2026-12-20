@@ -42,7 +42,7 @@ def test_same_seed_gives_identical_files(gen, tmp_path):
 def test_every_planted_scenario_has_enough_rows(gen):
     out, _ = gen
     counts = Counter(r["scenario"] for r in _key(out) if r["scenario"])
-    for scenario in range(1, 12):
+    for scenario in range(1, 16):
         assert counts[str(scenario)] >= 30, (scenario, counts)
 
 
@@ -54,13 +54,15 @@ def test_onset_dates_are_the_planted_dates(gen):
         "discount_dropped": "2024-03-01",
         "stale_version": "2024-08-01",
         "wrong_factor": "2025-01-15",
+        "cap_not_applied": "2025-04-02",
+        "early_collection": "2025-07-02",
     }
 
 
 def test_look_alikes_are_verified_in_the_key(gen):
     out, _ = gen
     for r in _key(out):
-        if r["scenario"] in {"5", "6", "7", "8"}:
+        if r["scenario"] in {"5", "6", "7", "8", "14", "15"}:
             assert r["expected_result"] == "Verified", r
         if r["scenario"] == "9":
             assert r["expected_result"] == "Unable to Verify" and r["missing"], r
@@ -88,7 +90,7 @@ def test_exports_load_and_hide_the_truth(gen):
     out, _ = gen
     exports = out / "data" / "exports"
     total = 0
-    for name in ("bookA_export.csv", "bookA_export_postfix.csv", "bookB_export.csv"):
+    for name in ("bookA_export.csv", "bookA_export_postfix.csv", "bookB_export.csv", "bookC_export.csv"):
         header = (exports / name).read_text().splitlines()[0].split(",")
         assert not {"scenario", "cause", "owed", "true_expected_premium", "expected_result"} & set(header)
         total += len(load_export(exports / name))
@@ -135,3 +137,22 @@ def test_book_b_config_matches_filing():
                 for d in _steps(rv, DiscountStep)] == cfg.MOTOR_DISCOUNTS
         assert _steps(rv, MinimumPremiumStep)[0].amount == cfg.MOTOR_MIN_PREMIUM
     assert date(2022, 12, 1) < versions[1].effective_from  # legacy business has no filing loaded
+
+
+def test_health_filed_rules_match_the_insurer_config():
+    """Book C: the Rule Book (typed from the filed chart) and the insurer's own config agree, and the cap
+    and the collection window carry the IRDAI numbers."""
+    from rateattest.schemas import CapIncreaseStep
+
+    book = {v.rule_version_id: v for v in load_rulebook(ROOT / "data" / "rulebook")}
+    for version, (eff, table) in cfg.HEALTH_VERSIONS.items():
+        rv = book[f"C-HEALTH-IN-v{version}"]
+        assert rv.effective_from == eff
+        base = next(s for s in rv.steps if isinstance(s, BaseRateStep))
+        filed = {tuple(r.keys): r.rate for r in base.rows}
+        assert filed == {(band, tier): v for band, tiers in table.items() for tier, v in tiers.items()}
+        zone = next(s for s in rv.steps if isinstance(s, FactorStep))
+        assert zone.values == cfg.HEALTH_ZONE_FACTOR
+        cap = next(s for s in rv.steps if isinstance(s, CapIncreaseStep))
+        assert cap.max_increase == cfg.HEALTH_SENIOR_CAP
+        assert rv.collection_window.max_days_before_start == cfg.HEALTH_MAX_EARLY_DAYS
