@@ -11,6 +11,9 @@ approved rules and gives each transaction one of three results: **Verified**, **
 > AI reads documents and explains results. Code calculates money. No premium, refund or interest
 > figure ever comes from a language model.
 
+**Live prototype:** https://pakkabhabad18.github.io/rateattest/ (opens in any browser; the first load
+takes about 30 s while the engine starts and checks 30,481 transactions in your browser).
+
 ## Build status
 
 | Step | Component | Status |
@@ -57,7 +60,9 @@ src/rateattest/     the product (never imports insurer_sim)
   llm.py            Sarvam (primary) and Gemini (fallback) client, usage log
   source_reader.py  AI Source Reader: PDF -> draft rule version, worked-example check, accuracy
   narrate.py        AI case summaries and letters, rejected if any number was not computed by code
-streamlit_app.py    the hosted prototype
+streamlit_app.py    the prototype (browser via stlite, or any Python server)
+tools/build_web.py  builds the GitHub Pages site
+worker/             the AI proxy (Cloudflare Worker + D1 usage log)
 scoring/            score a run against the hidden answer key (the only reader of answer_key/)
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
@@ -176,15 +181,27 @@ uv run streamlit run streamlit_app.py
 On first start the app generates the synthetic data and runs the engine (about 15 s). Each browser session
 then gets its own private copy, so sign-offs, case actions and tamper tests never affect other visitors.
 
-**Hosting (Streamlit Community Cloud):** New app -> this repo, branch `main`, file `streamlit_app.py`,
-Python 3.12. In *Advanced settings -> Secrets* add:
+**Hosting (free, always on):**
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| The app | GitHub Pages, built by `tools/build_web.py` | [stlite](https://github.com/whitphx/stlite) runs `streamlit_app.py` and the whole engine in the visitor's browser (Pyodide). Each visitor has a private workspace; nothing to keep awake |
+| AI proxy | Cloudflare Worker, `worker/` | Holds the Sarvam and Gemini keys as secrets, allows only the app's origin and known models, caps calls per day, logs each call (no prompt text) to D1 |
+| Deploy | `.github/workflows/pages.yml` | Every push to `main` runs all tests; only a passing build is published |
+
+The page never holds a key. To deploy the Worker on your own account:
 
 ```
-SARVAM_API_KEY = "..."
-GEMINI_API_KEY = "..."
+cd worker
+npx wrangler d1 create rateattest-ai-usage      # put the id in wrangler.toml
+npx wrangler d1 execute rateattest-ai-usage --remote --file schema.sql
+npx wrangler secret put SARVAM_API_KEY
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler deploy
 ```
 
-Keys never go in the repo. Live AI calls are capped at 12 per browser session and logged on the AI usage page.
+The same `streamlit_app.py` also runs on any Python server (`streamlit run`), reading keys from `.env`
+or Streamlit secrets. Live AI calls are capped at 12 per browser session and shown on the AI usage page.
 
 ### What the AI does and does not do
 
