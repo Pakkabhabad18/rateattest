@@ -19,8 +19,8 @@ approved rules and gives each transaction one of three results: **Verified**, **
 | 2 | Synthetic data (Book A loan-linked, Book B motor) and Rule Book | done |
 | 3 | Independent Recalculation Engine | done |
 | 4 | Three-way classification | done |
-| 5 | Investigation and historical impact | next |
-| 6 | Remediation cases and verification | planned |
+| 5 | Investigation and historical impact | done |
+| 6 | Remediation cases and verification | next |
 | 7 | Evidence chain and verification tool | planned |
 | 8 | AI Source Reader and Streamlit UI | planned |
 
@@ -48,6 +48,8 @@ src/rateattest/     the product (never imports insurer_sim)
   recalc.py         independent recalculation engine: expected premium + step-by-step trace
   classify.py       Verified / Discrepancy / Unable to Verify, with tolerance and Explanation Search
   run.py            run a verification over export files and store results
+  investigate.py    failure-pattern library, cases, segment rule, onset
+  exposure.py       refunds owed per line and policy, undercharges, Unable at stake, interest
 scoring/            score a run against the hidden answer key (the only reader of answer_key/)
 insurer_sim/        the simulated insurer: its own config, its own pricing code, planted bugs,
                     the generator and the hidden answer key. RateAttest never imports it.
@@ -129,3 +131,12 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
 | Unable to Verify correct, naming the right gap | 295 / 295, none elsewhere |
 | Expected premium exact | 30,789 / 30,789 |
 | Documented discretion explained | 151 / 151 |
+
+### Investigation (Step 5)
+
+| Planted case | Found | Segment found | Onset | Refund vs answer key |
+|---|---|---|---|---|
+| Unfiled loading | 8,393 of 8,393 reproduce at 1.70 / 1.20 | channel = bank and loan_type in {gold, personal, security} | 2017-04-01 (exact) | Rs 1,48,10,509, every policy exact |
+| Discount dropped | 294 of 294, ONLINE | endorsement, online, from 2024-03-01 | 2024-03-01 (exact) | $19,936.49, exact |
+| Stale rate version | 888 of 888 under v2 | term start 2024-08-01 to 2024-11-30 | 2024-08-01 (exact) | $303,743.87, exact |
+| Wrong factor | 339 of 339, territory T3 -> T4 | territory T3, term start 2025-01-15 to 2025-06-30 | 2025-01-15 (exact) | $40,921.68, exact |

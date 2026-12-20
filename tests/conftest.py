@@ -101,3 +101,25 @@ def txn() -> Transaction:
 
 
 TODAY = date(2026, 12, 20)
+
+
+@pytest.fixture(scope="session")
+def full_run(tmp_path_factory):
+    """Generate the books, sign off the Rule Book and run a full verification once per test session."""
+    from pathlib import Path
+
+    from insurer_sim.generate import generate
+    from rateattest import db
+    from rateattest.rulebook import load_rulebook
+    from rateattest.run import run_check, sign_off_all
+
+    out = tmp_path_factory.mktemp("full")
+    generate(2026, out)
+    conn = db.connect(out / "t.sqlite")
+    db.init_db(conn)
+    db.sync_rulebook(conn, load_rulebook(Path(__file__).resolve().parents[1] / "data" / "rulebook"))
+    sign_off_all(conn, "test")
+    exports = out / "data" / "exports"
+    paths = [exports / "bookA_export.csv", exports / "bookA_export_postfix.csv", exports / "bookB_export.csv"]
+    summary = run_check(conn, paths, run_id="R-TEST")
+    return conn, summary, out, paths

@@ -3,11 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from insurer_sim.generate import generate
-from rateattest import db
 from rateattest.classify import classify
 from rateattest.rulebook import load_rulebook, rulebook_hash, sign_off
-from rateattest.run import run_check, sign_off_all
+from rateattest.run import run_check
 from scoring.score import score_run
 from tests.test_hand_worked import loan, motor
 
@@ -90,20 +88,15 @@ def test_endorsement_says_how_it_was_priced(book):
 # ---- end to end: generate, run, score against the hidden answer key ----
 
 
-def test_full_run_scores_perfectly(tmp_path):
-    generate(2026, tmp_path)
-    conn = db.connect(tmp_path / "t.sqlite")
-    db.init_db(conn)
-    db.sync_rulebook(conn, load_rulebook(ROOT / "data" / "rulebook"))
-    sign_off_all(conn, "test")
-    exports = tmp_path / "data" / "exports"
-    summary = run_check(conn, [exports / "bookA_export.csv", exports / "bookA_export_postfix.csv",
-                               exports / "bookB_export.csv"], run_id="R-TEST")
+def test_full_run_scores_perfectly(full_run):
+    conn, summary, out, paths = full_run
     assert summary.coverage == 1.0
-    metrics = score_run(conn, "R-TEST", tmp_path / "answer_key")
+    metrics = score_run(conn, "R-TEST", out / "answer_key")
     assert metrics["false flags on look-alikes 5-8"] == 0
     assert metrics["pass"], metrics
-    # A rerun on the same inputs gives the same results
-    again = run_check(conn, [exports / "bookA_export.csv", exports / "bookA_export_postfix.csv",
-                             exports / "bookB_export.csv"], run_id="R-TEST-2")
+
+
+def test_rerun_gives_the_same_results(full_run):
+    conn, summary, out, paths = full_run
+    again = run_check(conn, paths, run_id="R-TEST-RERUN")
     assert again.counts == summary.counts

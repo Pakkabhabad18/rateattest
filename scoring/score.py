@@ -58,6 +58,39 @@ def score_run(conn, run_id: str, key_dir: Path = Path("answer_key")) -> dict:
     return metrics
 
 
+def score_investigation(findings, key_dir: Path = Path("answer_key")) -> dict:
+    """Root cause, onset and refunds per planted case, against the answer key."""
+    cases = json.loads((key_dir / "cases.json").read_text())
+    owed_key: dict[tuple[str, str], Decimal] = {}
+    with (key_dir / "policy_refunds.csv").open() as fh:
+        for r in csv.DictReader(fh):
+            k = (r["cause"], r["policy_id"])
+            owed_key[k] = owed_key.get(k, Decimal(0)) + Decimal(r["owed"])
+    by_pattern = {f.pattern: (f, e) for f, e in findings}
+    out = {}
+    for cause, case in cases.items():
+        if cause not in by_pattern:
+            out[cause] = {"root cause": "MISSED"}
+            continue
+        f, e = by_pattern[cause]
+        mine = e.by_policy()
+        theirs = {p: v for (c, p), v in owed_key.items() if c == cause}
+        wrong = sum(mine.get(p, Decimal(0)) != theirs.get(p, Decimal(0)) for p in set(mine) | set(theirs))
+        out[cause] = {
+            "root cause": "match",
+            "onset (found / planted)": f"{f.onset} / {case['onset_date']}",
+            "onset difference (days)": (f.onset - __import__("datetime").date.fromisoformat(case["onset_date"])).days,
+            "refund total (found / key)": f"{e.total_owed} / {sum(theirs.values())}",
+            "policies with a different refund": wrong,
+        }
+    extra = [f.pattern for f, _ in findings if f.pattern not in cases]
+    out["unexpected cases"] = extra
+    out["pass"] = (not extra and all(v.get("root cause") == "match" and v["onset difference (days)"] == 0
+                                    and v["policies with a different refund"] == 0
+                                    for k, v in out.items() if k in cases))
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Score a run against the hidden answer key")
     ap.add_argument("--db", type=Path, default=Path("data/rateattest.sqlite"))
@@ -67,6 +100,8 @@ def main() -> None:
     conn = db.connect(args.db)
     run_id = args.run or conn.execute("SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()[0]
     print(json.dumps(score_run(conn, run_id, args.key), indent=2))
+    from rateattest.run import investigate_run
+    print(json.dumps(score_investigation(investigate_run(conn, run_id), args.key), indent=2, default=str))
 
 
 if __name__ == "__main__":

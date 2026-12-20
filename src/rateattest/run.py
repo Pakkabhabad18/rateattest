@@ -19,6 +19,8 @@ from pathlib import Path
 
 from rateattest import ENGINE_VERSION, db
 from rateattest.classify import classify
+from rateattest.exposure import Exposure, compute_exposure, unable_in_segment
+from rateattest.investigate import Finding, investigate
 from rateattest.ingest import file_sha256, load_export
 from rateattest.rulebook import load_rulebook, rulebook_hash, sign_off
 from rateattest.schemas import Result, RuleStatus, Run
@@ -74,6 +76,20 @@ def run_check(conn, export_paths: list[Path], run_id: str | None = None) -> RunS
                       dict(Counter(r.reason_code for r in results)))
 
 
+def investigate_run(conn, run_id: str) -> list[tuple[Finding, Exposure]]:
+    """Step 5: group a run's discrepancies into cases, then compute each case's exposure."""
+    txns = db.load_transactions(conn)
+    results = db.load_results(conn, run_id)
+    ids = {r.transaction_id for r in results}
+    txns = [t for t in txns if t.transaction_id in ids]
+    versions = db.load_rule_versions(conn)
+    out = []
+    for f in investigate(txns, results, versions):
+        unable = unable_in_segment(f.segment, txns, results, f.product_id)
+        out.append((f, compute_exposure(f.transaction_ids, txns, results, versions, unable)))
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run a RateAttest verification")
     ap.add_argument("exports", nargs="+", type=Path)
@@ -92,6 +108,12 @@ def main() -> None:
     summary = run_check(conn, args.exports, args.run_id)
     print(summary)
     print("reasons:", summary.reasons)
+    for f, e in investigate_run(conn, summary.run_id):
+        print()
+        print(f.headline())
+        print(f"  segment: {f.segment_text()} (precision {f.segment_precision:.1%})")
+        print(f"  onset {f.onset}; {f.policies} policies; owed {e.total_owed:,} on {len(e.lines)} lines; "
+              f"Unable to Verify in segment: {e.unable_count} (premium at stake {e.unable_premium:,})")
 
 
 if __name__ == "__main__":
