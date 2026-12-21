@@ -122,3 +122,18 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def compare_given(approved: Dec, proposed: Dec, tolerance: Dec) -> dict:
+    """Compare a proposed premium with an approved figure the user supplies (not from the Rule Book).
+    Exact decimal arithmetic; PASS within tolerance, BLOCK above it, REVIEW below it (an undercharge is not a
+    customer harm but needs a person)."""
+    from decimal import Decimal
+
+    a, p, t = Decimal(str(approved)), Decimal(str(proposed)), Decimal(str(tolerance))
+    if a <= 0 or p <= 0 or t < 0:
+        raise ValueError("premiums must be above zero and the tolerance not negative")
+    diff = p - a
+    decision = "PASS" if abs(diff) <= t else ("BLOCK" if diff > 0 else "REVIEW")
+    return {"decision": decision, "approved": str(a), "proposed": str(p), "difference": str(diff),
+            "percent": str((diff / a * 100).quantize(Decimal("0.1"))), "tolerance": str(t)}

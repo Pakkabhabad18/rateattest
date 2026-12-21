@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 STLITE = "1.14.0"  # pinned: a new stlite release cannot change the judged app
-REQUIREMENTS = ["pydantic", "cryptography"]  # both ship with Pyodide; httpx and pdfplumber are not needed there
+REQUIREMENTS = ["pydantic", "cryptography", "pypdf"]  # both ship with Pyodide; httpx and pdfplumber are not needed there
 DEFAULT_PROXY = "https://rateattest-ai.pakkabhabad18.workers.dev"
 SOURCES = ["streamlit_app.py", "src/rateattest", "insurer_sim", "scoring", "data/rulebook", "data/sources"]
 SKIP = {"make_sources.py"}  # needs fpdf2; only used to write the source PDFs

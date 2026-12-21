@@ -141,15 +141,52 @@ def save_layout(path: str | Path) -> Path:
     return out
 
 
+def text_layout(path: str | Path) -> list[dict]:
+    """Simpler layout pass for any uploaded PDF where pdfplumber is not available (the browser build).
+
+    pypdf (pure Python) extracts each page's text keeping column spacing. Runs of two or more consecutive lines
+    that split into the same number (3+) of cells on gaps of two or more spaces are treated as a table. This finds
+    plain rate grids; it does not see ruled or merged cells, which is why results carry a warning.
+    """
+    import re
+
+    from pypdf import PdfReader
+
+    split = re.compile(r"\s{2,}")
+    pages = []
+    for i, pg in enumerate(PdfReader(str(path)).pages, start=1):
+        try:
+            raw = pg.extract_text(extraction_mode="layout") or ""
+        except Exception:  # noqa: BLE001  (an odd page must not stop the read; plain mode is the fallback)
+            raw = pg.extract_text() or ""
+        lines = [ln.rstrip() for ln in raw.splitlines() if ln.strip()]
+        tables, run = [], []
+        for ln in [*lines, ""]:
+            cells = [c for c in split.split(ln.strip()) if c] if ln.strip() else []
+            if len(cells) >= 3 and (not run or len(cells) == len(run[0])):
+                run.append(cells)
+                continue
+            if len(run) >= 2:
+                tables.append(run)
+            run = [cells] if len(cells) >= 3 else []
+        pages.append({"page": i, "text": "\n".join(" ".join(split.split(ln.strip())) for ln in lines),
+                      "tables": tables})
+    return pages
+
+
 def read_pdf(path: str | Path) -> list[dict]:
-    """Layout pass. Uses pdfplumber when installed; otherwise the saved layout, refused if the PDF changed."""
+    """Layout pass. pdfplumber when installed; otherwise the saved layout of a known PDF (refused if the PDF
+    changed); otherwise, for an uploaded PDF, the simpler pypdf pass."""
     try:
         return extract_layout(path)
     except ImportError:
-        saved = json.loads(layout_path(path).read_text())
-        if saved["pdf_sha256"] != hashlib.sha256(Path(path).read_bytes()).hexdigest():
-            raise ValueError(f"saved layout for {Path(path).name} does not match the PDF; rebuild it") from None
-        return saved["pages"]
+        lp = layout_path(path)
+        if lp.exists():
+            saved = json.loads(lp.read_text())
+            if saved["pdf_sha256"] != hashlib.sha256(Path(path).read_bytes()).hexdigest():
+                raise ValueError(f"saved layout for {Path(path).name} does not match the PDF; rebuild it") from None
+            return saved["pages"]
+        return text_layout(path)
 
 
 # --------------------------------------------------------------------------- conversion and checks

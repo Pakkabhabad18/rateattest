@@ -63,3 +63,65 @@ def load_export(path: str | Path) -> list[Transaction]:
                 where = ".".join(str(x) for x in first["loc"])
                 raise ValueError(f"{path.name} row {row_no}: {where}: {first['msg']}") from None
     return out
+
+
+MAX_PROBLEMS = 200
+
+
+def validate_export(path: str | Path, max_rows: int = 20_000) -> tuple[list[Transaction], list[dict], int]:
+    """Read an uploaded export and report EVERY problem instead of stopping at the first.
+
+    Returns (valid transactions, problems, rows read). Each problem names the row, the column and what is wrong.
+    Nothing is guessed or filled in: an invalid row is reported and left out, and the caller decides whether
+    to go on with the valid rows. Rows missing a rating detail are valid: they come out as Unable to Verify.
+    """
+    path = Path(path)
+    problems: list[dict] = []
+    out: list[Transaction] = []
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], [{"row": "", "column": "", "problem": "the file is not UTF-8 text (is it an Excel file? save it as CSV)"}], 0
+    reader = csv.DictReader(text.splitlines())
+    header = [h.strip() for h in (reader.fieldnames or [])]
+    if not header:
+        return [], [{"row": 1, "column": "", "problem": "the file is empty"}], 0
+    reader.fieldnames = header
+    missing = [c for c in CORE_COLUMNS if c not in header]
+    if missing:
+        return [], [{"row": 1, "column": ", ".join(missing), "problem": "required column(s) missing"}], 0
+    dupes = sorted({h for h in header if header.count(h) > 1})
+    if dupes:
+        return [], [{"row": 1, "column": ", ".join(dupes), "problem": "column name used twice"}], 0
+    attribute_columns = [c for c in header if c not in CORE_COLUMNS]
+    seen: set[str] = set()
+    n = 0
+    for row_no, row in enumerate(reader, start=2):
+        n += 1
+        if n > max_rows:
+            problems.append({"row": row_no, "column": "", "problem": f"more than {max_rows:,} rows; the rest were not read"})
+            break
+        if None in row:  # more cells than header columns
+            problems.append({"row": row_no, "column": "", "problem": "more cells than there are columns"})
+            continue
+        blanks = [c for c in CORE_COLUMNS if c != "discounts_recorded" and not (row.get(c) or "").strip()]
+        if blanks:
+            problems.append({"row": row_no, "column": ", ".join(blanks), "problem": "required value is empty"})
+            continue
+        tid = row["transaction_id"].strip()
+        if tid in seen:
+            problems.append({"row": row_no, "column": "transaction_id", "problem": f"duplicate transaction_id {tid}"})
+            continue
+        discounts = (row.get("discounts_recorded") or "").strip()
+        try:
+            t = Transaction(**{c: row[c].strip() for c in CORE_COLUMNS if c != "discounts_recorded"},
+                            discounts_recorded=discounts.split("|") if discounts else [],
+                            attributes={c: ((row[c] or "").strip() or None) for c in attribute_columns},
+                            source_file=path.name, source_row=row_no)
+        except ValidationError as exc:
+            for e in exc.errors()[:3]:
+                problems.append({"row": row_no, "column": ".".join(str(x) for x in e["loc"]), "problem": e["msg"]})
+            continue
+        seen.add(tid)
+        out.append(t)
+    return out, problems[:MAX_PROBLEMS], n
