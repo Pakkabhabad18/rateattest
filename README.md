@@ -192,7 +192,7 @@ on 7,786. The app shows this figure under each refund worksheet (synthetic data)
 
 - **HDFC-style case (Book A):** worksheet Rs 1,47,76,790 prepared by one person; the same person is blocked
   from approving; a second person approves. After the reported fix (1 Oct 2025), the forward check finds
-  44 security-loan policies still loaded, and the refund check finds the missed, short, duplicate and
+  44 of 239 new transactions still loaded, all on security loans, and the refund check finds the missed, short, duplicate and
   unlisted payments. The case cannot close.
 - **Sompo-style case (Book B):** fix on 1 Dec 2024, forward check passes, all 888 refunds reconcile; the
   approver closes the case. Every action is in an append-only event log.
