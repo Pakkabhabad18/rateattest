@@ -12,20 +12,22 @@ approved rules and gives each transaction one of three results: **Verified**, **
 > figure ever comes from a language model.
 
 **Live prototype:** https://pakkabhabad18.github.io/rateattest/ (opens in any browser; the first load
-takes about 30 s while the engine starts and checks 30,481 transactions in your browser).
+takes about 30 s while the engine starts and checks 41,012 transactions in your browser).
 
 ## Build status
 
 | Step | Component | Status |
 |---|---|---|
 | 1 | Project foundation and data model | done |
-| 2 | Synthetic data (Book A loan-linked, Book B motor) and Rule Book | done |
+| 2 | Synthetic data (Book A loan-linked, Book B motor, Book C India health renewals) and Rule Book | done |
 | 3 | Independent Recalculation Engine | done |
 | 4 | Three-way classification | done |
 | 5 | Investigation and historical impact | done |
 | 6 | Remediation cases and verification | done |
 | 7 | Evidence chain and verification tool | done |
-| 8 | AI Source Reader and Streamlit UI | done (live AI test pending keys) |
+| 8 | AI Source Reader and Streamlit UI | done: Source Reader v2 measured live, 12 of 12 reads of the filed PDFs pass every check in 3-7 s |
+| 9 | India rules (IRDAI senior 10% renewal cap, 90-day collection window) | done |
+| 10 | Quote Gate: the same check before a price is quoted, with a simulated AI sales agent | done |
 
 ## Run it
 
@@ -58,7 +60,10 @@ src/rateattest/     the product (never imports insurer_sim)
   verify.py         forward check after a fix, refund-paid reconciliation
   evidence.py       append-only SHA-256 hash chain, Ed25519 signatures, verification tool
   llm.py            Sarvam (primary) and Gemini (fallback) client, usage log
-  source_reader.py  AI Source Reader: PDF -> draft rule version, worked-example check, accuracy
+  source_reader.py  Layout pass, worked-example check, cell-by-cell accuracy, CLI
+  source_map.py     Source Reader v2: models map where each rule sits (page, line, cell);
+                    code copies the values and checks every cited number is printed there
+  gate.py           Quote Gate: allow / block / refer for one quote, same engine
   narrate.py        AI case summaries and letters, rejected if any number was not computed by code
 streamlit_app.py    the prototype (browser via stlite, or any Python server)
 tools/build_web.py  builds the GitHub Pages site
