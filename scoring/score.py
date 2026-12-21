@@ -58,12 +58,23 @@ def score_run(conn, run_id: str, key_dir: Path = Path("answer_key")) -> dict:
     return metrics
 
 
-def score_investigation(findings, key_dir: Path = Path("answer_key")) -> dict:
-    """Root cause, onset and refunds per planted case, against the answer key."""
+def checked_policies(conn, run_id: str) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT DISTINCT t.policy_id FROM results r JOIN transactions t "
+                                       "USING (transaction_id) WHERE r.run_id = ?", (run_id,))}
+
+
+def score_investigation(findings, key_dir: Path = Path("answer_key"), policies: set[str] | None = None) -> dict:
+    """Root cause, onset and refunds per planted case, against the answer key.
+
+    The key also covers policies sold after the reported fix, which arrive in a later file. Pass `policies` (those
+    the run checked) so refunds are compared only for data the run has seen.
+    """
     cases = json.loads((key_dir / "cases.json").read_text())
     owed_key: dict[tuple[str, str], Decimal] = {}
     with (key_dir / "policy_refunds.csv").open() as fh:
         for r in csv.DictReader(fh):
+            if policies is not None and r["policy_id"] not in policies:
+                continue
             k = (r["cause"], r["policy_id"])
             owed_key[k] = owed_key.get(k, Decimal(0)) + Decimal(r["owed"])
     by_pattern = {f.pattern: (f, e) for f, e in findings}
@@ -101,7 +112,8 @@ def main() -> None:
     run_id = args.run or conn.execute("SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()[0]
     print(json.dumps(score_run(conn, run_id, args.key), indent=2))
     from rateattest.run import investigate_run
-    print(json.dumps(score_investigation(investigate_run(conn, run_id), args.key), indent=2, default=str))
+    print(json.dumps(score_investigation(investigate_run(conn, run_id), args.key,
+                                         checked_policies(conn, run_id)), indent=2, default=str))
 
 
 if __name__ == "__main__":

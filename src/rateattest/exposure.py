@@ -137,6 +137,22 @@ def compute_exposure(
                     interest_rate=interest_rate, interest_to=interest_to, by_year=dict(sorted(by_year.items())))
 
 
+def owed_if_stopped_by(e: Exposure, case_txns: list[Transaction], cutoff: date) -> tuple[int, Decimal]:
+    """(policies, amount owed) had the error been found and stopped before `cutoff`.
+
+    A policy term counts if its first wrong premium was charged before the cutoff. A cancelled term is dated by
+    the sale, not by the cancellation row its refund sits on.
+    """
+    first: dict[tuple[str, date], date] = {}
+    term_of = {}
+    for t in case_txns:
+        key = (t.policy_id, t.term_start)
+        term_of[t.transaction_id] = key
+        first[key] = min(first.get(key, t.txn_date), t.txn_date)
+    lines = [l for l in e.lines if first[term_of[l.transaction_id]] < cutoff]
+    return len({l.policy_id for l in lines}), sum((l.owed for l in lines), Decimal(0))
+
+
 def unable_in_segment(segment, txns: list[Transaction], results: list[ClassificationResult], product_id: str):
     """Unable to Verify transactions that could belong to the case: every condition we can evaluate holds."""
     res = {r.transaction_id: r for r in results}

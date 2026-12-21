@@ -119,11 +119,11 @@ class Finding:
         return PATTERN_LABELS[self.pattern]
 
     def headline(self) -> str:
-        n = len(self.transaction_ids)
+        n = f"{len(self.transaction_ids):,}"
         if self.pattern == "cause_not_reproduced":
             return f"Cause not reproduced: {n} discrepant transactions; sent to an analyst with the segment description"
-        params = ", ".join(f"{d} ({c})" for d, c in self.details.most_common())
-        return f"{self.label}: {self.reproduced} of {n} discrepant transactions reproduce [{params}]"
+        params = ", ".join(f"{d} ({c:,})" for d, c in self.details.most_common())
+        return f"{self.label}: {self.reproduced:,} of {n} discrepant transactions reproduce [{params}]"
 
     def segment_text(self) -> str:
         return " and ".join(str(c) for c in self.segment) or "(whole product)"
