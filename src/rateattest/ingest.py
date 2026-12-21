@@ -14,6 +14,8 @@ import csv
 import hashlib
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from rateattest.schemas import Transaction
 
 CORE_COLUMNS = (
@@ -45,14 +47,19 @@ def load_export(path: str | Path) -> list[Transaction]:
         attribute_columns = [c for c in reader.fieldnames if c not in CORE_COLUMNS]
         out = []
         for row_no, row in enumerate(reader, start=2):  # row 1 is the header
-            discounts = row["discounts_recorded"].strip()
-            out.append(
-                Transaction(
-                    **{c: row[c].strip() for c in CORE_COLUMNS if c != "discounts_recorded"},
-                    discounts_recorded=discounts.split("|") if discounts else [],
-                    attributes={c: (row[c].strip() or None) for c in attribute_columns},
-                    source_file=path.name,
-                    source_row=row_no,
+            discounts = (row["discounts_recorded"] or "").strip()
+            try:
+                out.append(
+                    Transaction(
+                        **{c: (row[c] or "").strip() for c in CORE_COLUMNS if c != "discounts_recorded"},
+                        discounts_recorded=discounts.split("|") if discounts else [],
+                        attributes={c: ((row[c] or "").strip() or None) for c in attribute_columns},
+                        source_file=path.name,
+                        source_row=row_no,
+                    )
                 )
-            )
+            except ValidationError as exc:  # name the row and the field, so a person can fix the file
+                first = exc.errors()[0]
+                where = ".".join(str(x) for x in first["loc"])
+                raise ValueError(f"{path.name} row {row_no}: {where}: {first['msg']}") from None
     return out

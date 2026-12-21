@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -170,6 +171,19 @@ def ai_budget_ok() -> bool:
                    "Open a new browser session to try again.")
         return False
     return True
+
+
+REASON_TEXT = {
+    "match": "Matches the approved premium", "rounding": "Matches, within the approved rounding tolerance",
+    "explained": "Explained by a documented, approved event", "no_approved_basis": "No approved rule gives this premium",
+    "collected_too_early": "Premium collected earlier than the rules allow", "missing_attribute":
+    "A rating detail is missing", "invalid_attribute": "A rating detail is invalid", "no_rule_for_date":
+    "No signed-off rule covers this date",
+}
+
+
+def reason_text(code: str) -> str:
+    return REASON_TEXT.get(code, code.replace("_", " "))
 
 
 def money(x) -> str:
@@ -347,7 +361,7 @@ def page_board(conn):
     c[2].metric("Unable to Verify", f"{counts.get('Unable to Verify', 0):,}")
     c[3].metric("Recalculated", f"{(counts.get('Verified', 0) + counts.get('Discrepancy', 0)) / max(len(rows), 1):.1%}")
     by = Counter((r["product_id"], r["result"], r["reason_code"]) for r in rows)
-    st.dataframe([{"Product": p, "Result": res, "Reason": reason, "Transactions": n}
+    st.dataframe([{"Product": p, "Result": res, "Reason": reason_text(reason), "Transactions": n}
                   for (p, res, reason), n in sorted(by.items())], hide_index=True, use_container_width=True)
     f1, f2, f3 = st.columns(3)
     prod = f1.selectbox("Product", ["all", "A-LOAN", "B-MOTOR"])
@@ -925,8 +939,140 @@ def page_fit(conn):
                "vendors' own words and not endorsed by them.")
 
 
+PLAY_DEFAULTS = {
+    "A-LOAN": {"jurisdiction": "IN", "channel": "bank", "txn_type": "new", "premium": "1530",
+               "attributes": {"loan_type": "gold", "tenure_months": "36", "sum_insured": "200000"}},
+    "B-MOTOR": {"jurisdiction": "US-CA", "channel": "online", "txn_type": "new", "premium": "1450",
+                "attributes": {}},
+    "C-HEALTH": {"jurisdiction": "IN", "channel": "online", "txn_type": "renewal", "premium": "45900",
+                 "attributes": dict(GATE_SAMPLE["attributes"])},
+}
+
+
+def playground_db() -> sqlite3.Connection:
+    """Uploads run in their own scratch database (signed-off reference Rule Book), never in the demo data."""
+    if "play_db" not in st.session_state:
+        path = Path(st.session_state.db_path).parent / "playground.sqlite"
+        c = db.connect(path)
+        db.init_db(c)
+        db.sync_rulebook(c, load_rulebook(ROOT / "data" / "rulebook"))
+        sign_off_all(c, "meera.pricing")
+        c.close()
+        st.session_state.play_db = str(path)
+    return db.connect(st.session_state.play_db)
+
+
+def page_play(conn):
+    st.title("Try it yourself")
+    st.markdown("Use your own numbers. Change a rating detail or the premium and see what RateAttest says and why, "
+                "or upload a whole export. The same engine, the same signed-off rules, no language model.")
+    book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
+    one, many = st.tabs(["Check one premium", "Upload an export (CSV)"])
+    with one:
+        if not book:
+            st.warning("No signed-off rules in this workspace. Sign off the Rule Book first.")
+            return
+        products = sorted({v.product_id for v in book})
+        prod = st.selectbox("Product", products, format_func=lambda p: {
+            "A-LOAN": "A-LOAN: loan-linked credit life (India)", "B-MOTOR": "B-MOTOR: personal motor (California)",
+            "C-HEALTH": "C-HEALTH: individual health renewal (India)"}.get(p, p))
+        versions = sorted([v for v in book if v.product_id == prod], key=lambda v: v.effective_from)
+        latest = versions[-1]
+        d = PLAY_DEFAULTS.get(prod, {"jurisdiction": latest.jurisdiction, "channel": "online", "txn_type": "new",
+                                     "premium": "1000", "attributes": {}})
+        if prod == "B-MOTOR" and not d["attributes"]:
+            row = conn.execute("SELECT content_json FROM transactions WHERE product_id='B-MOTOR' AND txn_type='new' "
+                               "LIMIT 1").fetchone()
+            if row:
+                d = {**d, "attributes": json.loads(row[0]).get("attributes", {})}
+        c1, c2, c3, c4 = st.columns(4)
+        term_start = c1.date_input("Cover starts", value=date(2026, 6, 1), key=f"ts_{prod}")
+        channel = c2.text_input("Channel", d["channel"], key=f"ch_{prod}")
+        txn_type = c3.selectbox("Transaction", ["new", "renewal"], index=["new", "renewal"].index(d["txn_type"])
+                                if d["txn_type"] in ("new", "renewal") else 0, key=f"tt_{prod}")
+        premium = c4.text_input("Premium charged", d["premium"], key=f"pr_{prod}")
+        st.caption(f"Rating details the signed-off rule needs: {', '.join(latest.required_attributes)}. "
+                   "Leave one blank to see Unable to Verify.")
+        cols = st.columns(3)
+        attrs = {}
+        fields = list(latest.required_attributes) + [k for k in d["attributes"] if k not in latest.required_attributes]
+        for i, a in enumerate(fields):
+            attrs[a] = cols[i % 3].text_input(a.replace("_", " "), str(d["attributes"].get(a, "") or ""),
+                                              key=f"at_{prod}_{a}").strip() or None
+        if st.button("Check this premium", type="primary"):
+            try:
+                g = check_quote({"product_id": prod, "jurisdiction": latest.jurisdiction, "term_start": term_start.isoformat(),
+                                 "channel": channel, "txn_type": txn_type, "attributes": attrs,
+                                 "quoted_premium": premium}, book)
+            except (ValueError, TypeError) as exc:
+                st.error(f"Could not check: {exc}")
+            else:
+                label = {"allow": ("Verified", st.success), "block": ("Discrepancy", st.error),
+                         "refer": ("Unable to Verify", st.warning)}[g.decision]
+                label[1](f"**{label[0]}**: {reason_text(g.reason_code)}. {g.message}")
+                m = st.columns(3)
+                m[0].metric("Charged", money(g.quoted_premium))
+                m[1].metric("Approved", money(g.approved_premium) if g.approved_premium else "n/a")
+                m[2].metric("Difference", money(g.difference) if g.difference else "n/a")
+                if g.trace:
+                    st.markdown(f"**How the approved premium is built** ({g.rule_version_id}, signed off):")
+                    st.dataframe(g.trace, hide_index=True, use_container_width=True)
+                if g.missing:
+                    st.write("Missing or invalid:", ", ".join(g.missing))
+    with many:
+        st.markdown("Upload a CSV in the insurer-export format. It is checked in a separate scratch workspace against "
+                    "the signed-off reference Rule Book; the demo data is not touched. Start from a sample:")
+        s1, s2, s3 = st.columns(3)
+        for col, (name, path) in zip((s1, s2, s3), (("Book A sample", MAIN_EXPORTS[0]), ("Book B sample", MAIN_EXPORTS[1]),
+                                                    ("Book C sample", MAIN_EXPORTS[2])), strict=True):
+            lines = path.read_text(encoding="utf-8").splitlines()[:41]
+            col.download_button(f"{name} (40 rows)", "\n".join(lines) + "\n", file_name=f"sample_{path.name}",
+                                mime="text/csv")
+        st.caption("Edit a premium or a rating detail in the sample, then upload it. Core columns: "
+                   "transaction_id, policy_id, product_id, jurisdiction, txn_type, txn_date, term_start, term_end, "
+                   "channel, discounts_recorded, premium_charged; every other column is a rating detail.")
+        up = st.file_uploader("Your export (CSV, up to 20,000 rows)", type=["csv"])
+        if up is not None and st.button("Check every row"):
+            pconn = playground_db()
+            updir = Path(tempfile.mkdtemp(dir=Path(st.session_state.db_path).parent))
+            tmp = updir / (re.sub(r"[^A-Za-z0-9_.-]", "_", up.name) or "upload.csv")
+            tmp.write_bytes(up.getvalue())
+            try:
+                if len(up.getvalue().splitlines()) > 20_001:
+                    raise ValueError("more than 20,000 rows; split the file")
+                with st.spinner("Recalculating every row..."):
+                    t0 = time.time()
+                    s = run_check(pconn, [tmp])
+                    findings = investigate_run(pconn, s.run_id)
+                st.session_state.play_run = (s.run_id, round(time.time() - t0, 1), up.name,
+                                             [(f.headline(), f.segment_text(), str(f.onset), f.policies) for f, _ in findings])
+            except ValueError as exc:
+                st.session_state.pop("play_run", None)
+                st.error(f"The file could not be read: {exc}")
+        if "play_run" in st.session_state:
+            run_id, secs, name, finds = st.session_state.play_run
+            pconn = playground_db()
+            rows = [dict(r) for r in pconn.execute(
+                "SELECT r.transaction_id, t.product_id, r.result, r.reason_code, r.premium_charged, r.expected_premium, "
+                "r.difference FROM results r JOIN transactions t USING (transaction_id) WHERE r.run_id=?", (run_id,))]
+            n = Counter(r["result"] for r in rows)
+            st.success(f"{name}: {len(rows):,} rows checked in {secs} s.")
+            m = st.columns(3)
+            m[0].metric("Verified", f"{n.get('Verified', 0):,}")
+            m[1].metric("Discrepancy", f"{n.get('Discrepancy', 0):,}")
+            m[2].metric("Unable to Verify", f"{n.get('Unable to Verify', 0):,}")
+            for r in rows:
+                r["reason"] = reason_text(r.pop("reason_code"))
+            order = {"Discrepancy": 0, "Unable to Verify": 1, "Verified": 2}
+            st.dataframe(sorted(rows, key=lambda r: order[r["result"]])[:2000], hide_index=True, use_container_width=True)
+            if finds:
+                st.markdown("**Patterns found in your file**")
+                st.dataframe([{"What went wrong": h, "Who": w, "Since": o, "Policies": p} for h, w, o, p in finds],
+                              hide_index=True, use_container_width=True)
+
+
 PAGES = {
-    "Start here": page_home, "Rule Book & AI Source Reader": page_rules, "Attestation board": page_board,
+    "Start here": page_home, "Try it yourself": page_play, "Rule Book & AI Source Reader": page_rules, "Attestation board": page_board,
     "Attestation report": page_attest, "HDFC-style demo": page_hdfc,
     "Why this premium?": page_why, "Cases & remediation": page_cases, "Evidence": page_evidence,
     "Quote Gate": page_gate, "Where RateAttest fits": page_fit, "Scorecard": page_score, "AI usage": page_ai_usage,
