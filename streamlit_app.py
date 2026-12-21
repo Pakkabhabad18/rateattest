@@ -182,6 +182,9 @@ REASON_TEXT = {
 }
 
 
+PLAIN = {"Verified": "✅ Matches", "Discrepancy": "❌ Doesn't match", "Unable to Verify": "⚠️ Can't check"}
+
+
 def reason_text(code: str) -> str:
     return REASON_TEXT.get(code, code.replace("_", " "))
 
@@ -190,10 +193,36 @@ def money(x) -> str:
     return f"{Decimal(str(x)):,.2f}" if x not in (None, "") else ""
 
 
-OV, TV, INV, REM, REP, EV, QG, SR, PLAY, GUIDE = (
-    "Overview", "Transaction Verification", "Investigations", "Remediation",
-    "Attestation", "Evidence & Audit Trail", "Quote Gate", "Source Reader", "Try It Yourself",
-    "How It Works")
+HOME, OV, TV, INV, REM, REP, EV, QG, SR, PLAY, GUIDE = (
+    "Home", "Results dashboard", "All checked premiums", "Why was this flagged?", "Customer impact & fix",
+    "Pricing assurance report", "Verify the evidence", "Check a premium", "Where approved rates come from",
+    "Upload my transactions", "How it works")
+SECTIONS = {"Home": [HOME], "Check Premiums": [QG, PLAY, TV], "Resolve Issues": [INV, REM],
+            "Assurance Report": [REP, EV]}
+MORE = [SR, OV, GUIDE]
+EXPLAIN = {  # page: (what am I looking at, why does it matter)
+    QG: ("Type in a quote. RateAttest works out the approved premium and says PASS, BLOCK or REVIEW.",
+         "Stopping a wrong price before the customer pays is cheaper than refunding it later."),
+    PLAY: ("Upload a CSV of premiums charged. Every row is checked against the approved rates.",
+           "You can test RateAttest on your own numbers, not only on the sample data."),
+    TV: ("Every premium in the sample data, checked: Matches, Doesn't match, or Can't check (data missing).",
+         "Audits look at samples; customers are charged one by one. Pick a premium that doesn't match to see why."),
+    INV: ("One premium that doesn't match: what was charged, what should have been, and why it was flagged.",
+          "A difference must be explained before anyone is refunded."),
+    REM: ("The issue behind the flagged premium: how many customers it affects, what they are owed, and how it is fixed.",
+          "Each refund must be exact, approved by a second person, and actually paid."),
+    REP: ("One page summarising every check, open issue and customer impact, for the person who signs off pricing.",
+          "Regulators ask a named senior person to confirm customers paid the approved price."),
+    EV: ("A tamper-evident record of every check, approval and report.",
+         "If anyone changes a result afterwards, this check shows exactly which record."),
+}
+NEXT = {  # page: (next page, button text)
+    HOME: (QG, "Start: check a premium"),
+    QG: (TV, "Next: see all checked premiums"), PLAY: (INV, "Next: open one of your rows"),
+    TV: (INV, "Next: why was a premium flagged?"), INV: (REM, "Next: customer impact & fix"),
+    REM: (REP, "Next: the pricing assurance report"), REP: (EV, "Next: verify the evidence"),
+    EV: (HOME, "Back to Home"),
+}
 WORKFLOW = [  # stage, page, what happens, why, what RateAttest produces
     ("Approved rate", SR, "The filed rate documents become signed-off rule versions, each step cited to its page.",
      "Without an approved basis nothing can be verified.", "Signed-off, frozen rule versions."),
@@ -240,7 +269,9 @@ def goto(page: str, **state) -> None:
 
 def head(title: str, purpose: str) -> None:
     st.title(title)
-    st.caption(purpose)
+    what, why = EXPLAIN.get(title, (purpose, ""))
+    st.markdown(f"{what}" + (f"  \n<span style='color:#5f6b7a'>**Why it matters:** {why}</span>" if why else ""),
+                unsafe_allow_html=True)
 
 
 def currency_of(conn) -> dict:
@@ -319,6 +350,51 @@ def page_overview(conn):
             st.bar_chart(pd.DataFrame({"Cases": list(sc.values())}, index=list(sc.keys())), horizontal=True, height=240)
     st.markdown("##### How it works: click a stage")
     workflow_strip("ov")
+
+
+def page_start(conn):
+    st.title("Are customers paying the right premium?")
+    st.markdown("#### Insurers get their rates approved, but the price a customer is actually charged passes through "
+                "banks, agents and several systems, and sometimes it is wrong.")
+    st.markdown("**RateAttest checks whether customers are charged the correct insurance premium, identifies "
+                "overcharges and helps track their correction with verifiable evidence.**")
+    st.caption("🧪 Demonstration environment: synthetic data, no real customers. Anything you do stays in your browser.")
+    st.write("")
+    a, b, c = st.columns(3)
+    with a:
+        if st.button("Check a Premium", type="primary", use_container_width=True):
+            goto(QG)
+        st.caption("Type in a quote and get PASS or BLOCK, with the reason.")
+    with b:
+        if st.button("Upload My Transactions", use_container_width=True):
+            goto(PLAY)
+        st.caption("Check your own CSV. A sample file and the format are provided.")
+    with c:
+        if st.button("Explore a Sample Investigation", use_container_width=True):
+            goto(INV, inv_source="demo", inv_tid="A-T0000001")
+        st.caption("See one overcharge, why it happened and who else is affected.")
+    run_id = st.session_state.get("run_id")
+    if run_id:
+        n = dict(conn.execute("SELECT result, COUNT(*) FROM results WHERE run_id=? GROUP BY result", (run_id,)).fetchall())
+        cases = conn.execute("SELECT COUNT(*) FROM cases WHERE run_id=?", (run_id,)).fetchone()[0] if _has(conn, "cases") else 0
+        st.divider()
+        st.markdown("##### What RateAttest found in the sample data")
+        st.markdown(f"Of **{sum(n.values()):,}** premiums charged across three synthetic insurance products, "
+                    f"**{n.get('Discrepancy', 0):,}** did not match the approved rate. They trace back to **{cases} "
+                    "issues**, such as a bank adding an unapproved 70% loading since 2017.")
+    st.write("")
+    if st.button("Or take the 3-minute guided tour"):
+        goto(TOUR[0][0], tour=0)
+    with st.expander("How it works, in five steps"):
+        st.markdown("1. **Check premiums**: every premium is recalculated from the approved rates.\n"
+                    "2. **Find a problem**: premiums that don't match are flagged with the reason.\n"
+                    "3. **Understand the impact**: similar problems are grouped, and the customers affected and what "
+                    "they are owed are worked out.\n"
+                    "4. **Resolve the issue**: a reviewer confirms the cause, a second person approves the refunds, "
+                    "then the fix and the payments are checked.\n"
+                    "5. **Verify the evidence**: a senior person signs the pricing assurance report, backed by a "
+                    "record nobody can quietly change.\n\n"
+                    "AI helps read rate documents and draft letters. It never calculates a premium or approves a refund.")
 
 
 def page_guide(conn):
@@ -576,7 +652,8 @@ def page_board(conn):
                   for (p, res, reason), n in sorted(by.items())], hide_index=True, use_container_width=True)
     f1, f2, f3, f4 = st.columns([1, 1, 1, 2])
     prod = f1.selectbox("Product", ["all", *sorted({r["product_id"] for r in rows})])
-    result = f2.selectbox("Result", ["Discrepancy", "Unable to Verify", "Verified", "all"])
+    result = f2.selectbox("Result", ["Discrepancy", "Unable to Verify", "Verified", "all"],
+                          format_func=lambda x: PLAIN.get(x, x))
     reasons = sorted({reason_text(r["reason_code"]) for r in rows})
     why = f3.selectbox("Reason", ["all", *reasons])
     q = f4.text_input("Search transaction or customer (policy) reference", placeholder="e.g. A-T0000001 or A0000001")
@@ -585,7 +662,7 @@ def page_board(conn):
            and (not q.strip() or q.strip().upper() in r["transaction_id"].upper() or q.strip().upper() in r["policy_id"].upper())]
     st.caption(f"{len(sel):,} transactions match. Click a column header to sort.")
     view = [{"Transaction": r["transaction_id"], "Customer (policy)": r["policy_id"], "Product": r["product_id"],
-             "Date": r["txn_date"], "Result": r["result"], "Reason": reason_text(r["reason_code"]),
+             "Date": r["txn_date"], "Result": PLAIN.get(r["result"], r["result"]), "Reason": reason_text(r["reason_code"]),
              "Charged": r["premium_charged"], "Approved": r["expected_premium"], "Difference": r["difference"]}
             for r in sel[:2000]]
     st.dataframe(view, hide_index=True, use_container_width=True)
@@ -672,13 +749,14 @@ def page_why(conn):
             if cs.run_id == run_id and tid in cs.finding["transaction_ids"]:
                 case = cs
                 break
-    st.markdown("##### Suggested cause (a pattern, not proof: a person must confirm it)")
+    st.markdown("##### Why was this flagged?")
+    st.caption("This is a pattern RateAttest found, not proof. A reviewer confirms or rejects it.")
     if case:
         f = case.finding
         st.write(f"**{case.case_id}: {f['headline']}**")
         st.write(f"Who: {f['segment_text']}. Since {f['onset']}. {f['policies']:,} customers (policies). "
-                 f"The pattern explains {f['segment_precision']:.1%} of the transactions in that segment.")
-        st.markdown("##### Needs a person")
+                 f"The pattern fits {f['segment_precision']:.0%} of these customers' premiums.")
+        st.markdown("##### What happens next")
         st.write(f"Case state: **{stage_of(case.state)[1]}**. Next: "
                  f"{', '.join(a.replace('_', ' ') for a in next_actions(case.state)) or 'nothing'}.")
         if st.button(f"Open {case.case_id} in Customer Impact & Remediation", type="primary"):
@@ -697,7 +775,7 @@ def page_why(conn):
         st.json(txn, expanded=False)
 
 
-STAGES = ["Identified", "Reviewed", "Refunds approved", "Fix and refunds checked", "Verified and closed"]
+STAGES = ["Found", "Cause confirmed", "Refunds reviewed and approved", "Fix and payments checked", "Closed"]
 
 
 def stage_of(state: str) -> tuple[int, str]:
@@ -737,7 +815,7 @@ def page_cases(conn):
     if not cases:
         st.info("No cases.")
         return
-    st.dataframe([{"Case": c.case_id, "Product": c.product_id, "Suggested cause": c.finding["headline"].split(":")[0],
+    st.dataframe([{"Case": c.case_id, "Product": c.product_id, "Why flagged": c.finding["headline"].split(":")[0],
                    "Who": c.finding["segment_text"], "Since": c.finding["onset"], "Customers": c.finding["policies"],
                    "Status": stage_of(c.state)[1]} for c in cases], hide_index=True, use_container_width=True)
     ids = [c.case_id for c in cases]
@@ -764,7 +842,7 @@ def page_cases(conn):
     if l3.button("Attestation report", use_container_width=True):
         goto(REP)
     st.write(f"**Who:** {case.finding['segment_text']}. **Since:** {case.finding['onset']}. The suggested cause "
-             f"explains {case.finding['segment_precision']:.1%} of this segment; a reviewer confirms or dismisses it.")
+             f"fits {case.finding['segment_precision']:.0%} of these customers' premiums; a reviewer confirms or rejects it.")
     who = st.text_input("Acting as (your name)", key=f"who_{cid}", placeholder="e.g. ravi.analyst")
     actions = next_actions(case.state)
     if actions:
@@ -1033,7 +1111,8 @@ GATE_SAMPLE = {
 def page_gate(conn):
     head(QG, "The same check before a price reaches the customer: PASS, BLOCK or REVIEW, with the approved premium "
              "and the rule. Exact arithmetic; no language model in the decision.")
-    st.markdown(
+    with st.expander("Also try: an AI sales agent that must ask RateAttest before quoting"):
+      st.markdown(
         "Agent guardrails check whether an AI agent *may* act. None checks that the price it quotes is the "
         "*approved* one. Here the insurer's AI sales agent prices with the bank's own calculator, which carries an "
         "unfiled 1.70 loading (the HDFC ERGO case), and its control says it must ask the gate before it confirms.")
@@ -1182,7 +1261,8 @@ def _gate_panel(turn: dict) -> None:
 def page_attest(conn):
     head(REP, "The one page a CRO or compliance head signs: coverage, exceptions, customer impact, cases, evidence "
               "status and who signed. Prepared by one person, signed by another.")
-    st.markdown(
+    with st.expander("Why this report exists"):
+      st.markdown(
         "Regulators ask a named senior person to attest that customers paid what was approved. In its review of "
         "general insurance pricing attestations, the UK FCA found that **only 11 of 66 firms** had records meeting "
         "its expectations. This page turns a RateAttest run into that evidence: one page, computed by code, signed "
@@ -1238,7 +1318,7 @@ def page_attest(conn):
     rep, sig = att["report"], att["sig"]
     t = rep["totals"]
     {"no exceptions": st.success, "with exceptions": st.warning, "cannot attest": st.error}[rep["opinion"]](
-        f"**Attestation {rep['opinion']}.** {rep['statement']}")
+        f"**Pricing assurance: {rep['opinion']}.** {rep['statement']}")
     c = st.columns(4)
     c[0].metric("Transactions", f"{t['transactions']:,}")
     c[1].metric("Verified", f"{t['verified']:,}")
@@ -1429,7 +1509,7 @@ def page_play(conn):
         st.session_state.up_n = st.session_state.get("up_n", 0) + 1  # a fresh, empty upload box
         st.rerun()
     book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
-    one, many = st.tabs(["Check one premium", "Upload an export (CSV)"])
+    many, one = st.tabs(["Upload a CSV", "Check one premium (any product)"])
     with one:
         if not book:
             st.warning("No signed-off rules in this workspace. Sign off the Rule Book first.")
@@ -1588,23 +1668,20 @@ def page_play(conn):
 
 
 PAGES = {
-    OV: page_overview, TV: page_board, INV: page_why, REM: page_cases, REP: page_attest, EV: page_evidence,
-    QG: page_gate, SR: page_rules, PLAY: page_play, GUIDE: page_guide,
+    HOME: page_start, OV: page_overview, TV: page_board, INV: page_why, REM: page_cases, REP: page_attest,
+    EV: page_evidence, QG: page_gate, SR: page_rules, PLAY: page_play, GUIDE: page_guide,
 }
 
 TOUR = [
-    (OV, "Insurers file approved rates, then charge customers through many systems. Nobody independently checks the "
-         "premium actually charged. RateAttest does, for every transaction. These numbers come from the loaded data."),
-    (QG, "Before a price reaches a customer: the bank's calculator quotes Rs 1,530 for a gold loan, but the approved "
-         "premium is Rs 900. Press Check to see the gate block it."),
-    (TV, "Every premium has been recalculated from the signed-off rules. Filter, search, and open any transaction."),
-    (INV, "One discrepancy, explained: the facts the engine computed, the suggested cause (a person must confirm "
-          "it), and the evidence behind it."),
-    (REM, "The suggested cause covers thousands of customers since 2017. Here is who is affected and how much."),
-    (REM, "Walk the case: review, refund worksheet, approval by a different person, fix and payment checks. "
-          "Payments are simulated and labelled."),
-    (REP, "The one page a CRO or compliance head signs. Prepare it, then sign it as someone else."),
-    (EV, "Verify the whole evidence record, tamper with a result, and verify again: the check names the record."),
+    (HOME, "RateAttest checks the premium each customer was actually charged against the approved rate."),
+    (QG, "A bank's calculator quotes ₹1,530 for a gold-loan cover. Press **Check**: the approved premium is ₹900, so "
+         "RateAttest blocks it."),
+    (TV, "The same check on every premium in the sample data. Filter to \"Doesn't match\" and open one."),
+    (INV, "One overcharge explained: what was charged, what should have been, and why it was flagged."),
+    (REM, "The same issue hit thousands of customers since 2017. See what they are owed and how the fix is checked "
+          "(payments here are simulated)."),
+    (REP, "The one page a risk or compliance head signs, prepared by one person and signed by another."),
+    (EV, "Press **Verify the whole record now**: every check and approval is in a record nobody can quietly change."),
 ]
 
 
@@ -1620,7 +1697,7 @@ def tour_banner() -> None:
     if b.button("Next" if i + 1 < len(TOUR) else "Finish", key="tour_next", type="primary"):
         if i + 1 < len(TOUR):
             goto(TOUR[i + 1][0], tour=i + 1)
-        goto(OV, tour=None)
+        goto(HOME, tour=None)
     if c.button("Exit the demo", key="tour_end"):
         st.session_state.tour = None
         st.rerun()
@@ -1642,22 +1719,50 @@ h1{font-weight:700;letter-spacing:-.01em}
 .block-container{padding-top:2.2rem;max-width:1200px}
 </style>""", unsafe_allow_html=True)
 conn = session_db()
+
+
+def section_of(page: str) -> str | None:
+    return next((sec for sec, pages in SECTIONS.items() if page in pages), None)
+
+
 if "goto" in st.session_state:  # a page change asked for after the menu was drawn: apply it before drawing it
-    st.session_state.nav = st.session_state.pop("goto")
+    target = st.session_state.pop("goto")
+    sec = section_of(target)
+    st.session_state.more = None if sec else target
+    if sec:
+        st.session_state.nav = sec
+        st.session_state[f"sub_{sec}"] = target
 with st.sidebar:
     st.markdown("## RateAttest")
-    st.caption("Pricing assurance: independent evidence that every premium charged matches what was approved.")
-    if st.button("Start the guided demo", type="primary", use_container_width=True):
-        goto(TOUR[0][0], tour=0)
-    choice = st.radio("Go to", list(PAGES), label_visibility="collapsed", key="nav")
+    st.caption("Checks that customers are charged the correct insurance premium.")
+    st.radio("Go to", list(SECTIONS), label_visibility="collapsed", key="nav",
+             on_change=lambda: st.session_state.update(more=None))
     st.divider()
-    if st.button("Reset the demo", use_container_width=True, help="Back to the starting state. The original data is "
-                 "never changed; your uploads and actions in this session are cleared."):
-        reset_demo()
-        goto(OV)
-    st.caption("Synthetic data, simulated payments. Prototype for the Flarre AI Innovation Challenge 2026.")
+    if st.button("3-minute guided tour", use_container_width=True):
+        goto(TOUR[0][0], tour=0)
+    with st.expander("More tools"):
+        for extra in MORE:
+            if st.button(extra, key=f"more_{extra}", use_container_width=True):
+                goto(extra)
+        if st.button("Reset the demo", use_container_width=True, help="Back to the starting state. The original data "
+                     "is never changed; your uploads and actions in this session are cleared."):
+            reset_demo()
+            goto(HOME)
+    st.caption("Demonstration: synthetic data, simulated payments. Flarre AI Innovation Challenge 2026.")
+page = st.session_state.get("more")
+if not page:
+    subs = SECTIONS[st.session_state.get("nav", "Home")]
+    page = subs[0]
+    if len(subs) > 1:
+        page = st.radio("Section", subs, horizontal=True, key=f"sub_{st.session_state.nav}",
+                        label_visibility="collapsed")
 tour_i = st.session_state.get("tour")
-if tour_i is not None and TOUR[tour_i][0] != choice:
+if tour_i is not None and TOUR[tour_i][0] != page:
     st.session_state.tour = None  # the visitor left the tour route
 tour_banner()
-PAGES[choice](conn)
+PAGES[page](conn)
+if page in NEXT and page != HOME and st.session_state.get("tour") is None:
+    st.divider()
+    nxt, label = NEXT[page]
+    if st.button(label + " →", key="next_step"):
+        goto(nxt)
