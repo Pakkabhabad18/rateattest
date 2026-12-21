@@ -58,11 +58,21 @@ def main() -> None:
     (out / "index.html").write_text(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RateAttest</title>
-<meta name="description" content="RateAttest: independent proof that every premium charged matches the approved rate.">
+<meta name="description" content="RateAttest: independent evidence that every premium charged matches what was approved.">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@{STLITE}/build/stlite.css">
 </head><body>
 <noscript>RateAttest runs in your browser and needs JavaScript.</noscript>
+<div id="boot" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#fff;
+font-family:system-ui,sans-serif;color:#17231E;z-index:9999;text-align:center;padding:24px">
+<div><div style="font-size:28px;font-weight:700;color:#1F4E3D">RateAttest</div>
+<p>Independent evidence that every premium charged matches what was approved.</p>
+<p><b>Starting in your browser:</b> loading Python and the engine, then checking 41,012 transactions.<br>
+About 30 to 60 seconds the first time; quicker after that. Nothing is installed on your computer.</p></div></div>
 <div id="root"></div>
+<script>
+new MutationObserver((_, o) => {{ if (document.querySelector('[data-testid="stSidebar"]')) {{
+  document.getElementById("boot").remove(); o.disconnect(); }} }}).observe(document.body, {{childList: true, subtree: true}});
+</script>
 <script type="module">
 import {{ mount }} from "https://cdn.jsdelivr.net/npm/@stlite/browser@{STLITE}/build/stlite.js";
 mount({{

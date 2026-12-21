@@ -214,6 +214,8 @@ def page_home(conn):
                                                     (run_id or "",)).fetchone()[0])
     c3.metric("Open cases", conn.execute("SELECT COUNT(*) FROM cases WHERE state NOT IN ('closed','dismissed')")
               .fetchone()[0] if _has(conn, "cases") else 0)
+    st.success("New here? Press **Take the 5-minute guided tour** in the sidebar, or **Try it yourself** to use your "
+               "own numbers.")
     st.subheader("How to try it")
     st.markdown("""
 1. **Rule Book**: see each approved rule with its source page. Try the **AI Source Reader**: it reads a filed PDF live
@@ -1078,10 +1080,55 @@ PAGES = {
     "Quote Gate": page_gate, "Where RateAttest fits": page_fit, "Scorecard": page_score, "AI usage": page_ai_usage,
 }
 
+TOUR = [
+    ("Attestation board", "Every one of 41,012 premiums has been recalculated from the signed-off rules. Each gets "
+     "exactly one result: Verified, Discrepancy or Unable to Verify."),
+    ("HDFC-style demo", "The insurer's own tests pass, yet bank customers pay an unfiled 70% loading. See why the tests "
+     "miss it and how RateAttest catches it, before and after the sale."),
+    ("Why this premium?", "Pick any transaction and see the approved premium built step by step, with the rule and "
+     "source page behind each step."),
+    ("Cases & remediation", "Six root causes were found automatically. Open CASE-0001, walk it as two people (a second "
+     "person must approve the refunds), then build the signed case file for a remediation firm."),
+    ("Attestation report", "Prepare the one page the CRO signs, ask the AI for a board note (every number checked by "
+     "code), then sign it as someone else."),
+    ("Evidence", "Verify the whole record, tamper with a result, verify again: the check names the exact record."),
+    ("Try it yourself", "Now use your own numbers: change any rating detail or premium, or upload an export."),
+]
+
+
+def tour_banner() -> None:
+    i = st.session_state.get("tour")
+    if i is None:
+        return
+    page, what = TOUR[i]
+    st.info(f"**Guided tour, step {i + 1} of {len(TOUR)}: {page}.** {what}")
+    a, b, c = st.columns([1, 1, 4])
+    if i > 0 and a.button("Back", key="tour_back"):
+        st.session_state.tour = i - 1
+        st.session_state.goto = TOUR[i - 1][0]
+        st.rerun()
+    if b.button("Next" if i + 1 < len(TOUR) else "Finish", key="tour_next", type="primary"):
+        st.session_state.tour = i + 1 if i + 1 < len(TOUR) else None
+        st.session_state.goto = TOUR[i + 1][0] if i + 1 < len(TOUR) else "Start here"
+        st.rerun()
+    if c.button("End the tour", key="tour_end"):
+        st.session_state.tour = None
+        st.rerun()
+
+
 conn = session_db()
+if "goto" in st.session_state:  # a page change asked for after the menu was drawn: apply it before drawing it
+    st.session_state.nav = st.session_state.pop("goto")
 with st.sidebar:
     st.markdown("### RateAttest")
-    choice = st.radio("Go to", list(PAGES), label_visibility="collapsed")
+    if st.button("Take the 5-minute guided tour", type="primary", use_container_width=True):
+        st.session_state.tour = 0
+        st.session_state.goto = TOUR[0][0]
+        st.rerun()
+    choice = st.radio("Go to", list(PAGES), label_visibility="collapsed", key="nav")
     st.caption("Independent evidence that every premium charged matches what was approved. Synthetic data only. "
                "Prototype for the Flarre AI Innovation Challenge 2026.")
+if st.session_state.get("tour") is not None and TOUR[st.session_state.tour][0] != choice:
+    st.session_state.tour = None  # the visitor left the tour route
+tour_banner()
 PAGES[choice](conn)
