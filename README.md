@@ -219,7 +219,7 @@ npx wrangler deploy
 ```
 
 The same `streamlit_app.py` also runs on any Python server (`streamlit run`), reading keys from `.env`
-or Streamlit secrets. Live AI calls are capped at 12 per browser session and shown on the AI usage page.
+or Streamlit secrets. Live AI calls are capped at 20 per browser session and shown on the AI usage page.
 
 ### What the AI does and does not do
 

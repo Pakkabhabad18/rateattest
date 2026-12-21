@@ -743,7 +743,9 @@ def page_why(conn):
         with st.expander(f"How the approved premium is built ({trace.rule_version_id})", expanded=True):
             st.dataframe([{"#": s.step_no, "Step": s.description, "Rule": s.rule_ref,
                            "After": money(s.value_after) if s.value_after is not None else ""} for s in trace.steps],
-                         hide_index=True, use_container_width=True)
+                         hide_index=True, use_container_width=True,
+                         column_config={"#": st.column_config.Column(width=40), "Step": st.column_config.Column(width=620),
+                                        "Rule": st.column_config.Column(width=210), "After": st.column_config.Column(width=80)})
     case = None
     if c is conn and _has(conn, "cases"):
         for cs in CaseManager(conn).list():
