@@ -1,13 +1,8 @@
 """AI Source Reader: approved source documents (PDF) -> a DRAFT rule version for human sign-off.
 
-Pipeline (only step 2 uses a language model; it never calculates anything):
-  1. pdfplumber reads each page's text and tables (deterministic).
-  2. The LLM turns them into a structured extraction, citing the page of every rule.
-  3. Code converts the extraction into a RuleVersion and validates it against the schema.
-  4. Worked-example check: the engine prices each worked example printed in the document with the
-     extracted rules; the result must equal the printed premium.
-  5. Cell-by-cell comparison with the Rule Book (when one exists): the measured extraction accuracy.
-Nothing becomes usable until a person signs it off.
+This module holds the layout pass, the intermediate Extraction, its conversion to a RuleVersion, the
+worked-example check and the cell-by-cell comparison. The v2 pipeline that drives them (the model maps,
+code copies) is in rateattest.source_map. Nothing becomes usable until a person signs it off.
 """
 
 from __future__ import annotations
@@ -18,9 +13,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 
-from rateattest.llm import LLM, LLMReply
+from rateattest.llm import LLM
 from rateattest.money import to_decimal
 from rateattest.recalc import PriceError, price
 from rateattest.schemas import (
@@ -122,35 +117,6 @@ class Extraction(_M):
     worked_examples: list[XExample] = []
 
 
-SHAPE = """{
-  "product_id": "product code exactly as written", "jurisdiction": "IN or CA etc", "version": 1,
-  "effective_from": "YYYY-MM-DD", "effective_to": "YYYY-MM-DD or null (first day it NO LONGER applies)",
-  "currency": "INR or USD",
-  "bands": [{"source_attribute": "numeric export column", "target_attribute": "name for the band, e.g. tenure_band",
-             "bands": [{"lower": "1", "upper": "36", "label": "short label exactly as used in the rate table"}],
-             "page": 2}],
-  "base_rate": {"dimensions": ["export column or band target_attribute"], "exposure_attribute": "column or null",
-                "per_units": "e.g. 1000 or null", "page": 2,
-                "rows": [{"keys": ["value per dimension"], "rate": "number as printed", "cell": "where in the table"}]},
-  "factors": [{"name": "short name", "attribute": "export column or band target_attribute",
-               "values": {"label": "factor"}, "page": 3}],
-  "discounts": [{"code": "CODE", "pct": "0.10 for 10%", "attribute": "export column", "value": "qualifying value",
-                 "page": 5, "quote": "short quote"}],
-  "minimum_premium": {"amount": "number", "page": 3, "quote": "short quote"},
-  "rounding_unit": "1 or 0.01", "rounding_page": 3,
-  "legitimate_events": [{"code": "UW_DISCRETION", "factor_min": "0.90", "factor_max": "1.10",
-                         "attribute": "export column that records it", "value": "Y", "page": 6}],
-  "worked_examples": [{"attributes": {"export column": "value"}, "premium": "final premium as printed", "page": 3}]
-}"""
-
-SYSTEM = (
-    "You extract insurance rating rules from a filed rate document into JSON for a compliance tool. "
-    "Copy numbers exactly as printed; never calculate, round or invent values. Every rule must give the page it "
-    "came from. Use the export column names you are given for attributes. List discounts and factors in the order "
-    "the document says they are applied. If something is not in the document, leave it out. Reply with JSON only."
-)
-
-
 def layout_path(pdf: str | Path) -> Path:
     return Path(str(pdf) + ".layout.json")
 
@@ -184,16 +150,6 @@ def read_pdf(path: str | Path) -> list[dict]:
         if saved["pdf_sha256"] != hashlib.sha256(Path(path).read_bytes()).hexdigest():
             raise ValueError(f"saved layout for {Path(path).name} does not match the PDF; rebuild it") from None
         return saved["pages"]
-
-
-def build_prompt(pages: list[dict], export_columns: list[str]) -> str:
-    parts = [f"Export columns available: {', '.join(export_columns)}", "", "Document pages:"]
-    for p in pages:
-        parts.append(f"--- PAGE {p['page']} ---\n{p['text']}")
-        for t in p["tables"]:
-            parts.append("TABLE (rows): " + " | ".join("; ".join(c or "" for c in row) for row in t))
-    parts += ["", "Return one JSON object with exactly this shape:", SHAPE]
-    return "\n".join(parts)
 
 
 # --------------------------------------------------------------------------- conversion and checks
@@ -268,6 +224,10 @@ def check_worked_examples(rv: RuleVersion, x: Extraction) -> list[ExampleCheck]:
     return out
 
 
+def _plain(d: Decimal) -> str:
+    return format(d.normalize(), "f")  # 40, never 4E+1
+
+
 def _cells(rv: RuleVersion) -> dict[str, Decimal | str]:
     """Flatten a rule version into comparable cells, with band labels replaced by their bounds."""
     cells: dict[str, Decimal | str] = {"effective_from": str(rv.effective_from), "effective_to": str(rv.effective_to),
@@ -276,7 +236,7 @@ def _cells(rv: RuleVersion) -> dict[str, Decimal | str]:
     for s in rv.steps:
         if isinstance(s, DeriveBandStep):
             for b in s.bands:
-                label_to_bounds[b.label] = f"{b.lower.normalize()}-{b.upper.normalize()}"
+                label_to_bounds[b.label] = f"{_plain(b.lower)}-{_plain(b.upper)}"
                 cells[f"band {s.source_attribute} {label_to_bounds[b.label]}"] = "present"
     for s in rv.steps:
         if isinstance(s, BaseRateStep):
@@ -285,7 +245,8 @@ def _cells(rv: RuleVersion) -> dict[str, Decimal | str]:
                 cells[f"rate {key}"] = r.rate.normalize()
         elif isinstance(s, FactorStep):
             for k, v in s.values.items():
-                cells[f"factor {s.name.lower()} {label_to_bounds.get(k, k)}"] = v.normalize()
+                # identified by what it rates on, not by its free-text name
+                cells[f"factor {s.attribute} {label_to_bounds.get(k, k)}"] = v.normalize()
         elif isinstance(s, DiscountStep):
             cells[f"discount {s.code.upper()}"] = s.pct.normalize()
         elif isinstance(s, MinimumPremiumStep):
@@ -309,20 +270,9 @@ class Accuracy:
 
 
 def compare(extracted: RuleVersion, reference: RuleVersion) -> Accuracy:
-    """Cell-by-cell comparison with the hand-checked Rule Book. Factor names may differ, so factors are
-    compared by value set when names don't line up."""
+    """Cell-by-cell comparison with the hand-checked Rule Book. Bands are compared by their bounds and
+    factor tables by the attribute they rate on, so labels and names a model chooses do not matter."""
     ref, got = _cells(reference), _cells(extracted)
-    # align factor names: map each extracted factor table to the reference table with the same labels
-    ref_f = {k for k in ref if k.startswith("factor ")}
-    if ref_f and not (set(got) & ref_f):
-        ref_names = {k.split(" ")[1] for k in ref_f}
-        got_names = {k.split(" ")[1] for k in got if k.startswith("factor ")}
-        for gn in got_names:
-            labels = {k.split(" ", 2)[2] for k in got if k.startswith(f"factor {gn} ")}
-            for rn in ref_names:
-                if labels == {k.split(" ", 2)[2] for k in ref if k.startswith(f"factor {rn} ")}:
-                    for k in [k for k in got if k.startswith(f"factor {gn} ")]:
-                        got[k.replace(f"factor {gn} ", f"factor {rn} ", 1)] = got.pop(k)
     diffs, ok = [], 0
     for k, v in ref.items():
         if got.get(k) == v:
@@ -334,42 +284,11 @@ def compare(extracted: RuleVersion, reference: RuleVersion) -> Accuracy:
     return Accuracy(ok, len(ref) + len(extra), diffs)
 
 
-@dataclass
-class ReaderResult:
-    document: str
-    pages: int
-    reply: LLMReply | None
-    extraction: Extraction | None
-    rule_version: RuleVersion | None
-    errors: list[str]
-    examples: list[ExampleCheck]
-    accuracy: Accuracy | None
+def read_source(*args, **kwargs):
+    """The v2 pipeline (rateattest.source_map.read_source); imported late because it builds on this module."""
+    from rateattest.source_map import read_source as v2
 
-
-def read_source(
-    path: str | Path, export_columns: list[str], llm: LLM, reference: list[RuleVersion] | None = None,
-    tolerance: str = "1",
-) -> ReaderResult:
-    path = Path(path)
-    pages = read_pdf(path)
-    raw, reply = llm.complete_json(SYSTEM, build_prompt(pages, export_columns), purpose=f"source_reader:{path.name}")
-    errors: list[str] = []
-    try:
-        x = Extraction.model_validate(raw)
-    except ValidationError as exc:
-        return ReaderResult(path.name, len(pages), reply, None, None, [f"extraction format: {exc}"], [], None)
-    ref = None
-    if reference:
-        ref = next((v for v in reference if v.product_id == x.product_id and v.jurisdiction == x.jurisdiction
-                    and v.version == x.version), None)
-    try:
-        rv = to_rule_version(x, path.name, str(ref.tolerance) if ref else tolerance)
-    except ValidationError as exc:
-        return ReaderResult(path.name, len(pages), reply, x, None, [f"rule schema: {exc}"], [], None)
-    examples = check_worked_examples(rv, x)
-    if not examples:
-        errors.append("no worked example found to self-check against")
-    return ReaderResult(path.name, len(pages), reply, x, rv, errors, examples, compare(rv, ref) if ref else None)
+    return v2(*args, **kwargs)
 
 
 DOCUMENTS = {  # source PDF -> the export columns of its book
@@ -391,10 +310,15 @@ def main() -> None:
     llm, ref = LLM(), load_rulebook("data/rulebook")
     for pdf in args.pdf:
         res = read_source(pdf, DOCUMENTS[Path(pdf).name], llm, ref)
-        print(f"\n{res.document}: {res.pages} pages, model {res.reply.provider}/{res.reply.model} "
-              f"({res.reply.seconds:.1f}s, {res.reply.prompt_tokens}+{res.reply.completion_tokens} tokens)")
+        print(f"\n{res.document}: {res.pages} pages, {res.seconds:.1f}s in {len(res.stages)} model calls"
+              f"{' (one repair round)' if res.repaired else ''}")
+        for st in res.stages:
+            print(f"  {st.stage}: {st.provider}/{st.model} {st.seconds:.1f}s {st.tokens} tokens"
+                  + (f" FORMAT ERRORS {st.errors[:3]}" if st.errors else ""))
         for e in res.errors:
             print("  ERROR", e[:400])
+        for n in res.notes:
+            print("  NOTE", n)
         for ex in res.examples:
             print(f"  worked example p{ex.page}: printed {ex.printed}, engine {ex.computed} -> {'OK' if ex.ok else 'MISMATCH'}")
         if res.accuracy:
