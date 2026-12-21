@@ -59,8 +59,8 @@ from insurer_sim.release_tests import SPEC_CASES, run_release_tests  # noqa: E40
 from rateattest.cases import TRANSITIONS, CaseError, CaseManager  # noqa: E402
 from insurer_sim.sales_agent import run_turn  # noqa: E402  (the insurer's AI sales agent, for the Quote Gate demo)
 from rateattest.evidence import EvidenceLog, verify_evidence  # noqa: E402
-from rateattest.gate import check_quote  # noqa: E402
-from rateattest.ingest import load_export  # noqa: E402
+from rateattest.gate import check_quote, compare_given  # noqa: E402
+from rateattest.ingest import validate_export, load_export  # noqa: E402
 from rateattest.llm import LLM, LLMError, proxy_usage, usage_summary  # noqa: E402
 from rateattest.narrate import letter_for_policy, summarise_attestation, summarise_case  # noqa: E402
 from rateattest.rulebook import load_rulebook  # noqa: E402
@@ -190,7 +190,167 @@ def money(x) -> str:
     return f"{Decimal(str(x)):,.2f}" if x not in (None, "") else ""
 
 
+OV, TV, INV, REM, REP, EV, QG, SR, PLAY, GUIDE = (
+    "Overview", "Transaction Verification", "Investigations", "Customer Impact & Remediation",
+    "Pricing Assurance Report", "Evidence & Audit Trail", "Quote Gate", "Source Reader", "Try your own data",
+    "How It Works")
+WORKFLOW = [  # stage, page, what happens, why, what RateAttest produces
+    ("Approved rate", SR, "The filed rate documents become signed-off rule versions, each step cited to its page.",
+     "Without an approved basis nothing can be verified.", "Signed-off, frozen rule versions."),
+    ("Verification", TV, "Every premium charged is recalculated from the rule in force on its date.",
+     "Audits sample; customers are charged one by one.", "Verified, Discrepancy or Unable to Verify for each one."),
+    ("Discrepancy", INV, "A premium no approved combination produces is a Discrepancy, with the blocking rule.",
+     "A difference must be explained, not averaged away.", "The approved vs charged premium and the calculation."),
+    ("Investigation", INV, "Discrepancies are grouped into a likely cause, segment and start date.",
+     "Regulators ask why, since when and who else.", "A suggested root cause a person confirms or rejects."),
+    ("Customer impact", REM, "Code works out what each affected customer is owed, with interest if set.",
+     "Refunds must be exact per customer.", "A refund worksheet, per policy."),
+    ("Remediation", REM, "A second person approves; the fix and the refunds paid are checked.",
+     "Fixes and payments often fail silently.", "Approval, fix check and payment reconciliation."),
+    ("Evidence", EV, "Every result, rule and decision is hash-chained; approvals are signed.",
+     "The proof must survive an audit and tampering.", "A verifiable evidence record."),
+    ("Attestation", REP, "One page for the CRO or compliance, signed by a different person.",
+     "A named senior person attests to regulators.", "A signed pricing assurance report."),
+]
+
+
+def cur_money(cur: str, x) -> str:
+    """Display only: Rs amounts in Indian grouping (1,58,67,729.00), USD as $. Values stay Decimal elsewhere."""
+    if x in (None, ""):
+        return "n/a"
+    d = Decimal(str(x)).quantize(Decimal("0.01"))
+    if cur != "INR":
+        return f"{'$' if cur == 'USD' else cur + ' '}{d:,.2f}"
+    sign, d = ("-" if d < 0 else ""), abs(d)
+    whole, frac = f"{d:.2f}".split(".")
+    head_, tail = whole[:-3], whole[-3:]
+    groups = []
+    while len(head_) > 2:
+        groups.insert(0, head_[-2:])
+        head_ = head_[:-2]
+    return f"{sign}₹{','.join([g for g in [head_, *groups] if g] + [tail]) if head_ or groups else tail}.{frac}"
+
+
+def goto(page: str, **state) -> None:
+    """Move to another page (applied before the menu is drawn on the next run)."""
+    st.session_state.update(state)
+    st.session_state.goto = page
+    st.rerun()
+
+
+def head(title: str, purpose: str) -> None:
+    st.title(title)
+    st.caption(purpose)
+
+
+def currency_of(conn) -> dict:
+    return {r[0]: json.loads(r[1])["currency"] for r in conn.execute("SELECT product_id, content_json FROM rule_versions")}
+
+
+def workflow_strip(key: str) -> None:
+    cols = st.columns(len(WORKFLOW))
+    for i, (col, (stage, page, *_)) in enumerate(zip(cols, WORKFLOW, strict=True)):
+        if col.button(f"{i + 1}. {stage}", key=f"{key}_{i}", use_container_width=True, help=f"Open {page}"):
+            goto(page)
+
+
 # --------------------------------------------------------------------------- pages
+
+
+def page_overview(conn):
+    st.title("RateAttest")
+    st.markdown("#### Independently verifies that the premiums charged to customers match the approved rates, "
+                "investigates discrepancies, tracks remediation and produces evidence for pricing assurance.")
+    st.warning("**Demonstration environment.** Three synthetic insurance books with errors planted from public "
+               "enforcement cases. No real customers. Your actions stay in your browser session.", icon="🧪")
+    a, b, c = st.columns(3)
+    if a.button("Start the guided demo (5 min)", type="primary", use_container_width=True):
+        goto(TOUR[0][0], tour=0)
+    if b.button("Explore a discrepancy", use_container_width=True):
+        goto(INV, inv_source="demo", inv_tid="A-T0000001")
+    if c.button("Test a premium in the Quote Gate", use_container_width=True):
+        goto(QG)
+    run_id = st.session_state.get("run_id")
+    if not run_id:
+        st.info("Nothing has been checked in this workspace yet. Go to Transaction Verification and run the check.")
+        return
+    rows = load_run_data(st.session_state.db_path, run_id, os.path.getmtime(st.session_state.db_path))
+    products = sorted({r["product_id"] for r in rows})
+    sel = st.multiselect("Products", products, default=products, help="Filters every number and chart below")
+    rows = [r for r in rows if r["product_id"] in sel]
+    n = Counter(r["result"] for r in rows)
+    cur = currency_of(conn)
+    over = Counter()
+    for r in rows:
+        if r["result"] == "Discrepancy" and r["difference"] and Decimal(r["difference"]) > 0:
+            over[cur.get(r["product_id"], "")] += Decimal(r["difference"])
+    k = st.columns([2, 1, 1, 1])
+    k[0].metric("Discrepancies found", f"{n.get('Discrepancy', 0):,}", help=f"Out of {len(rows):,} premiums checked")
+    k[1].metric("Verified", f"{n.get('Verified', 0):,}")
+    k[2].metric("Unable to Verify", f"{n.get('Unable to Verify', 0):,}")
+    k[3].metric("Coverage", f"{(n.get('Verified', 0) + n.get('Discrepancy', 0)) / max(len(rows), 1):.1%}",
+                help="Share of premiums that could be recalculated")
+    st.markdown("**Potential customer impact** (charged above the approved premium, before refund rules): "
+                + (" and ".join(cur_money(c, v) for c, v in sorted(over.items())) if over else "none"))
+    import pandas as pd
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Verification results**")
+        st.bar_chart(pd.DataFrame({"Transactions": [n.get(x, 0) for x in ("Verified", "Discrepancy", "Unable to Verify")]},
+                                  index=["Verified", "Discrepancy", "Unable to Verify"]), horizontal=True, height=200)
+    with c2:
+        st.markdown("**Discrepancies by product**")
+        dp = Counter(r["product_id"] for r in rows if r["result"] == "Discrepancy")
+        st.bar_chart(pd.DataFrame({"Discrepancies": [dp.get(p, 0) for p in sel]}, index=sel), horizontal=True,
+                     height=200)
+    cases = [c for c in CaseManager(conn).list() if c.run_id == run_id and c.product_id in sel] if _has(conn, "cases") else []
+    c3, c4 = st.columns(2)
+    with c3:
+        st.markdown("**Discrepancies by suggested cause**")
+        if cases:
+            st.bar_chart(pd.DataFrame({"Transactions": [len(c.finding["transaction_ids"]) for c in cases]},
+                                      index=[c.finding["headline"].split(":")[0] for c in cases]), horizontal=True,
+                         height=240)
+    with c4:
+        st.markdown("**Remediation cases by status**")
+        if cases:
+            sc = Counter(stage_of(c.state)[1] for c in cases)
+            st.bar_chart(pd.DataFrame({"Cases": list(sc.values())}, index=list(sc.keys())), horizontal=True, height=240)
+    st.markdown("##### How it works: click a stage")
+    workflow_strip("ov")
+
+
+def page_guide(conn):
+    head(GUIDE, "The product in one page: each stage, why it matters, what it produces, and the real cases behind it.")
+    workflow_strip("gd")
+    for i, (stage, page, what, why, out) in enumerate(WORKFLOW):
+        nxt = WORKFLOW[i + 1][0] if i + 1 < len(WORKFLOW) else "the regulator or board"
+        with st.expander(f"{i + 1}. {stage}  ({page})", expanded=i == 0):
+            st.markdown(f"- **What happens:** {what}\n- **Why:** {why}\n- **RateAttest produces:** {out}\n"
+                        f"- **Next:** {nxt}")
+            if st.button(f"Open {page}", key=f"gdo_{i}"):
+                goto(page)
+    t1, t2, t3, t4, t5 = st.tabs(["The HDFC story", "Where RateAttest fits", "Scorecard", "AI: what it does", "Demo settings"])
+    with t1:
+        page_hdfc(conn)
+    with t2:
+        page_fit(conn)
+    with t3:
+        page_score(conn)
+    with t4:
+        st.markdown(
+            "- **Does:** maps where the rules sit in a filed PDF (code copies the values); reads a customer's message "
+            "for the sales agent; drafts case summaries, letters and the board note.\n"
+            "- **Does not:** calculate any premium, refund, interest or total, or approve anything. A person signs off "
+            "every rule; a second person approves every refund. AI text with a number the code did not compute is "
+            f"rejected.\n- Live: Sarvam, with Gemini as fallback. {AI_CALLS_PER_SESSION} AI calls per browser session.")
+        page_ai_usage(conn)
+    with t5:
+        st.write("Start from unsigned rules and nothing run, to try the whole flow yourself.")
+        if st.button("Start from scratch (unsigned rules, nothing run)"):
+            reset_workspace(fresh=True)
+            st.rerun()
 
 
 def page_home(conn):
@@ -255,7 +415,8 @@ def _has(conn, table) -> bool:
 
 
 def page_rules(conn):
-    st.title("Rule Book")
+    head(SR, "Where approved rates come from: the signed-off Rule Book (each step cited to its page), and the AI "
+             "Source Reader, which drafts rules from a filed PDF for a person to check and sign off.")
     versions = db.load_rule_versions(conn)
     st.dataframe([{"Rule version": v.rule_version_id, "Effective from": str(v.effective_from),
                    "Effective to (exclusive)": str(v.effective_to or "open"), "Status": v.status.value,
@@ -294,9 +455,54 @@ def page_rules(conn):
                "the document's worked example with the engine, and compares every cell with the signed-off Rule "
                "Book. Two independent readers (Sarvam and Gemini); one repair round if anything fails. The draft "
                "is never used until a person signs it off.")
-    doc = st.selectbox("Filed document", list(DOCUMENTS))
-    pdf_path = ROOT / "data" / "sources" / doc
-    st.download_button("Download this PDF", pdf_path.read_bytes(), file_name=doc, mime="application/pdf")
+    st.warning("**Extracted is not verified.** What the AI reads is a *draft*. RateAttest never verifies a premium "
+               "against a draft; only rules a person has signed off are used.", icon="⚠️")
+    src_kind = st.radio("Document", ["A filed document in the demo", "Upload your own PDF"], horizontal=True)
+    if src_kind.startswith("A filed"):
+        doc = st.selectbox("Filed document", list(DOCUMENTS))
+        pdf_path = ROOT / "data" / "sources" / doc
+        cols = DOCUMENTS[doc]
+        st.download_button("Download this PDF", pdf_path.read_bytes(), file_name=doc, mime="application/pdf")
+    else:
+        st.caption("PDF with selectable text (not a scan), up to 5 MB and 20 pages. Rate grids laid out as plain "
+                   "columns read best. Tip: download a demo PDF, then upload it to see the same result.")
+        pdf_up = st.file_uploader("Rate document (PDF)", type=["pdf"])
+        book = st.selectbox("Which export columns does it price?", ["Book A (loan_type, tenure_months, sum_insured)",
+                                                                   "Book B (motor rating factors)"])
+        cols = DOCUMENTS["bookA_filed_rate_schedule.pdf" if book.startswith("Book A") else "bookB_rate_manual_v1.pdf"]
+        if pdf_up is None:
+            return
+        data = pdf_up.getvalue()
+        if len(data) > 5_000_000 or not data.startswith(b"%PDF"):
+            st.error("That is not a PDF under 5 MB. Nothing was read.")
+            return
+        pdf_path = Path(tempfile.mkdtemp(dir=Path(st.session_state.db_path).parent)) / "upload.pdf"
+        pdf_path.write_bytes(data)
+        try:
+            from rateattest.source_reader import read_pdf
+
+            layout = read_pdf(pdf_path)
+        except Exception as exc:  # noqa: BLE001  (a broken or encrypted PDF must give a message, not a crash)
+            st.error(f"The PDF could not be read: {exc}")
+            return
+        if len(layout) > 20:
+            st.error(f"{len(layout)} pages; the limit is 20.")
+            return
+        words = sum(len(pg["text"].split()) for pg in layout)
+        n_tab = sum(len(pg["tables"]) for pg in layout)
+        (st.success if words > 50 else st.error)(
+            f"Read {len(layout)} pages, {words:,} words, {n_tab} table(s) found by the layout pass.")
+        if words <= 50:
+            st.write("Almost no text: is it a scanned image? Scans need OCR, which this prototype does not do.")
+            return
+        if n_tab == 0:
+            st.warning("No rate table was recognised. The AI may still find rates in the text, but expect gaps.")
+        with st.expander("What the layout pass extracted, page by page (before any AI)"):
+            for pg in layout:
+                st.markdown(f"**Page {pg['page']}**")
+                st.text(pg["text"][:1500])
+                for t in pg["tables"]:
+                    st.dataframe(t, hide_index=True)
     if st.button("Read it with AI now") and ai_budget_ok():
         llm = llm_for_session(conn)
         if llm is None:
@@ -304,7 +510,7 @@ def page_rules(conn):
             return
         with st.spinner("Reading the document: worked examples, then two independent rule maps (under a minute)..."):
             try:
-                res = read_source(pdf_path, DOCUMENTS[doc], llm, versions)
+                res = read_source(pdf_path, cols, llm, versions)
             except LLMError as exc:
                 st.error(f"Both AI providers failed: {exc}")
                 return
@@ -336,9 +542,12 @@ def page_rules(conn):
 
 
 def page_board(conn):
-    st.title("Attestation board")
+    head(TV, "Every premium charged, recalculated from the signed-off rule in force on its date. Each gets exactly one "
+              "result. Search, filter, sort, and open any transaction.")
     run_id = st.session_state.get("run_id")
-    if st.button("Run the check now on the insurer's exports (about 10 s)"):
+    with st.expander("Run the check again on the insurer's exports"):
+        rerun = st.button("Run the check now (about 10 s)")
+    if rerun:
         if conn.execute("SELECT COUNT(*) FROM rule_versions WHERE status='signed_off'").fetchone()[0] == 0:
             st.info("No rule is signed off yet, so every transaction will be Unable to Verify. Sign off in Rule Book first "
                     "to see real results.")
@@ -365,12 +574,28 @@ def page_board(conn):
     by = Counter((r["product_id"], r["result"], r["reason_code"]) for r in rows)
     st.dataframe([{"Product": p, "Result": res, "Reason": reason_text(reason), "Transactions": n}
                   for (p, res, reason), n in sorted(by.items())], hide_index=True, use_container_width=True)
-    f1, f2, f3 = st.columns(3)
-    prod = f1.selectbox("Product", ["all", "A-LOAN", "B-MOTOR"])
+    f1, f2, f3, f4 = st.columns([1, 1, 1, 2])
+    prod = f1.selectbox("Product", ["all", *sorted({r["product_id"] for r in rows})])
     result = f2.selectbox("Result", ["Discrepancy", "Unable to Verify", "Verified", "all"])
-    limit = f3.number_input("Rows to show", 50, 5000, 200)
-    sel = [r for r in rows if (prod == "all" or r["product_id"] == prod) and (result == "all" or r["result"] == result)]
-    st.dataframe(sel[: int(limit)], hide_index=True, use_container_width=True)
+    reasons = sorted({reason_text(r["reason_code"]) for r in rows})
+    why = f3.selectbox("Reason", ["all", *reasons])
+    q = f4.text_input("Search transaction or customer (policy) reference", placeholder="e.g. A-T0000001 or A0000001")
+    sel = [r for r in rows if (prod == "all" or r["product_id"] == prod) and (result == "all" or r["result"] == result)
+           and (why == "all" or reason_text(r["reason_code"]) == why)
+           and (not q.strip() or q.strip().upper() in r["transaction_id"].upper() or q.strip().upper() in r["policy_id"].upper())]
+    st.caption(f"{len(sel):,} transactions match. Click a column header to sort.")
+    view = [{"Transaction": r["transaction_id"], "Customer (policy)": r["policy_id"], "Product": r["product_id"],
+             "Date": r["txn_date"], "Result": r["result"], "Reason": reason_text(r["reason_code"]),
+             "Charged": r["premium_charged"], "Approved": r["expected_premium"], "Difference": r["difference"]}
+            for r in sel[:2000]]
+    st.dataframe(view, hide_index=True, use_container_width=True)
+    if sel:
+        o1, o2 = st.columns([3, 1])
+        tid = o1.selectbox("Open a transaction", [r["transaction_id"] for r in sel[:2000]])
+        if o2.button("Open it", type="primary", use_container_width=True):
+            goto(INV, inv_source="demo", inv_tid=tid)
+    else:
+        st.info("No transaction matches these filters.")
     buf = io.StringIO()
     if sel:
         import csv
@@ -382,55 +607,114 @@ def page_board(conn):
 
 
 def page_why(conn):
-    st.title("Why this premium?")
-    run_id = st.session_state.get("run_id")
+    head(INV, "One transaction explained: what the engine computed (facts), what pattern it suggests (to be confirmed "
+              "by a person), and the evidence behind it.")
+    has_upload = "play_run" in st.session_state
+    src = st.radio("Transactions from", ["Demo data", "Your uploaded file"] if has_upload else ["Demo data"],
+                   index=1 if has_upload and st.session_state.get("inv_source") == "upload" else 0, horizontal=True)
+    if src == "Your uploaded file":
+        c, run_id = playground_db(), st.session_state.play_run[0]
+    else:
+        c, run_id = conn, st.session_state.get("run_id")
     if not run_id:
-        st.info("Run the check first.")
+        st.info("Nothing has been checked yet. Run the check on Transaction Verification.")
         return
-    examples = {
-        "Unfiled bank loading (Book A)": "A-T0000001",
-    }
-    for label, sql in [("Senior cap not applied (Book C)",
-                        "SELECT r.transaction_id FROM results r JOIN transactions t USING (transaction_id) WHERE "
-                        "r.run_id=? AND t.product_id='C-HEALTH' AND r.reason_code='no_approved_basis' "
-                        "ORDER BY r.transaction_id LIMIT 1 OFFSET 3"),
-                       ("Collected too early (Book C)",
-                        "SELECT transaction_id FROM results WHERE run_id=? AND reason_code='collected_too_early' "
-                        "ORDER BY transaction_id LIMIT 1 OFFSET 3")]:
-        r = conn.execute(sql, (run_id,)).fetchone()
-        if r:
+    examples = {}
+    for label, sql in [("Unfiled bank loading", "SELECT transaction_id FROM results WHERE run_id=? AND "
+                        "transaction_id='A-T0000001'"),
+                       ("Senior cap not applied", "SELECT r.transaction_id FROM results r JOIN transactions t USING "
+                        "(transaction_id) WHERE r.run_id=? AND t.product_id='C-HEALTH' AND r.reason_code="
+                        "'no_approved_basis' ORDER BY r.transaction_id LIMIT 1 OFFSET 3"),
+                       ("Collected too early", "SELECT transaction_id FROM results WHERE run_id=? AND "
+                        "reason_code='collected_too_early' ORDER BY transaction_id LIMIT 1 OFFSET 3"),
+                       ("Explained, verified", "SELECT transaction_id FROM results WHERE run_id=? AND "
+                        "reason_code='explained' ORDER BY transaction_id LIMIT 1"),
+                       ("Missing data", "SELECT transaction_id FROM results WHERE run_id=? AND result='Unable to Verify' "
+                        "ORDER BY transaction_id LIMIT 1"),
+                       ("First discrepancy", "SELECT transaction_id FROM results WHERE run_id=? AND result='Discrepancy' "
+                        "ORDER BY transaction_id LIMIT 1")]:
+        r = c.execute(sql, (run_id,)).fetchone()
+        if r and r[0] not in examples.values():
             examples[label] = r[0]
-    for label, reason in [("Stale rate version (Book B)", "no_approved_basis"), ("Underwriter discretion, explained", "explained"),
-                          ("Missing data: Unable to Verify", "missing_attribute")]:
-        r = conn.execute("SELECT transaction_id FROM results WHERE run_id=? AND reason_code=? ORDER BY transaction_id "
-                         "LIMIT 1 OFFSET 3", (run_id, reason)).fetchone()
-        if r:
-            examples[label] = r[0]
-    pick = st.radio("Examples", list(examples), horizontal=True)
-    tid = st.text_input("Transaction ID", examples[pick]).strip()
-    res = conn.execute("SELECT content_json FROM results WHERE run_id=? AND transaction_id=?", (run_id, tid)).fetchone()
+    st.caption("Examples: " + " · ".join(f"{k} ({v})" for k, v in examples.items()))
+    default = st.session_state.get("inv_tid") or next(iter(examples.values()), "")
+    tid = st.text_input("Transaction ID", default).strip().upper()
+    res = c.execute("SELECT content_json FROM results WHERE run_id=? AND transaction_id=?", (run_id, tid)).fetchone()
     if not res:
-        st.warning("No such transaction in this run.")
+        st.warning(f"No transaction {tid!r} in this run. Pick one from Transaction Verification or the examples above.")
         return
     r = json.loads(res[0])
-    txn = conn.execute("SELECT content_json FROM transactions WHERE transaction_id=?", (tid,)).fetchone()
+    txn = json.loads(c.execute("SELECT content_json FROM transactions WHERE transaction_id=?", (tid,)).fetchone()[0])
+    cur = currency_of(c).get(txn["product_id"], "")
     colour = {"Verified": st.success, "Discrepancy": st.error, "Unable to Verify": st.warning}[r["result"]]
-    colour(f"**{r['result']}** ({r['reason_code']}). Charged {money(r['premium_charged'])}"
-           + (f", expected {money(r['expected_premium'])}, difference {money(r['difference'])}" if r.get("expected_premium") else "")
-           + (f". Missing: {', '.join(r['missing'])}" if r.get("missing") else ""))
+    colour(f"**{r['result']}**: {reason_text(r['reason_code'])}.")
+    st.markdown("##### Facts (computed by the engine from the signed-off rules)")
+    m = st.columns(4)
+    m[0].metric("Charged", cur_money(cur, r["premium_charged"]))
+    m[1].metric("Approved", cur_money(cur, r["expected_premium"]) if r.get("expected_premium") else "not computed")
+    m[2].metric("Difference", cur_money(cur, r.get("difference")))
+    m[3].metric("Customer (policy)", txn["policy_id"])
+    if r.get("blocking_rule"):
+        st.write("**Rule that blocks it:**", r["blocking_rule"])
     for e in r.get("explanation", []):
         st.write("•", e)
-    if r.get("blocking_rule"):
-        st.write("Blocking rule:", r["blocking_rule"])
-    with st.expander("Transaction as exported by the insurer"):
-        st.json(json.loads(txn[0]) if txn else {})
-    trace = db.load_trace(conn, run_id, tid)
+    if r.get("missing"):
+        st.write("**Missing or invalid:**", ", ".join(r["missing"]), ". Nothing is guessed, so it cannot be verified.")
+    trace = db.load_trace(c, run_id, tid)
     if trace:
-        st.subheader(f"Recalculation with {trace.rule_version_id}")
-        st.dataframe([{"#": s.step_no, "Step": s.op, "Rule": s.rule_ref, "What": s.description,
-                       "Before": money(s.value_before) if s.value_before is not None else "",
-                       "After": money(s.value_after) if s.value_after is not None else ""} for s in trace.steps],
-                     hide_index=True, use_container_width=True)
+        with st.expander(f"How the approved premium is built ({trace.rule_version_id})", expanded=True):
+            st.dataframe([{"#": s.step_no, "Step": s.description, "Rule": s.rule_ref,
+                           "After": money(s.value_after) if s.value_after is not None else ""} for s in trace.steps],
+                         hide_index=True, use_container_width=True)
+    case = None
+    if c is conn and _has(conn, "cases"):
+        for cs in CaseManager(conn).list():
+            if cs.run_id == run_id and tid in cs.finding["transaction_ids"]:
+                case = cs
+                break
+    st.markdown("##### Suggested cause (a pattern, not proof: a person must confirm it)")
+    if case:
+        f = case.finding
+        st.write(f"**{case.case_id}: {f['headline']}**")
+        st.write(f"Who: {f['segment_text']}. Since {f['onset']}. {f['policies']:,} customers (policies). "
+                 f"The pattern explains {f['segment_precision']:.1%} of the transactions in that segment.")
+        st.markdown("##### Needs a person")
+        st.write(f"Case state: **{stage_of(case.state)[1]}**. Next: "
+                 f"{', '.join(a.replace('_', ' ') for a in next_actions(case.state)) or 'nothing'}.")
+        if st.button(f"Open {case.case_id} in Customer Impact & Remediation", type="primary"):
+            goto(REM, open_case=case.case_id)
+    elif r["result"] == "Discrepancy":
+        st.info("No pattern groups this transaction with others yet. A reviewer looks at it on its own.")
+    else:
+        st.write("No investigation needed.")
+    with st.expander("Evidence for this result"):
+        ev = c.execute("SELECT seq, at, record_hash FROM evidence_log WHERE kind='result' AND ref=?",
+                       (f"{run_id}/{tid}",)).fetchone() if _has(c, "evidence_log") else None
+        if ev:
+            st.write(f"Evidence record #{ev['seq']} at {ev['at']}, hash `{ev['record_hash'][:32]}...`. Verify the "
+                     "whole chain on Evidence & Audit Trail.")
+        st.json(txn, expanded=False)
+
+
+STAGES = ["Identified", "Reviewed", "Refunds approved", "Fix and refunds checked", "Verified and closed"]
+
+
+def stage_of(state: str) -> tuple[int, str]:
+    i = {"detected": 0, "under_review": 0, "cause_confirmed": 1, "remediation_prepared": 1, "remediation_approved": 2,
+         "fix_reported": 2, "verification_failed": 3, "verification_passed": 3, "closed": 4, "dismissed": 4}[state]
+    label = {"dismissed": "Dismissed", "verification_failed": "Fix check failed"}.get(state, STAGES[i])
+    return i, label
+
+
+def stepper(state: str) -> None:
+    i, _ = stage_of(state)
+    done = state in ("closed", "dismissed")
+    cols = st.columns(len(STAGES))
+    for k, (col, name) in enumerate(zip(cols, STAGES, strict=True)):
+        mark = "✅" if k < i or (done and k == i) else ("🔶" if k == i else "⚪")
+        col.markdown(f"{mark} **{name}**" if k == i else f"{mark} {name}")
+    if state == "verification_failed":
+        st.error("The fix check failed: something is still wrong. Report a new fix, then verify again.")
 
 
 def next_actions(state: str) -> list[str]:
@@ -442,7 +726,8 @@ def next_actions(state: str) -> list[str]:
 
 
 def page_cases(conn):
-    st.title("Cases")
+    head(REM, "Each case groups discrepancies with one suggested cause. See who is affected and what they are owed, "
+              "then walk the case to closure. Approvals need a second person; payments here are simulated.")
     if not _has(conn, "cases"):
         st.info("Run the check first.")
         return
@@ -451,14 +736,27 @@ def page_cases(conn):
     if not cases:
         st.info("No cases.")
         return
-    st.dataframe([{"Case": c.case_id, "Product": c.product_id, "What went wrong": c.finding["headline"],
-                   "Who": c.finding["segment_text"], "Since": c.finding["onset"], "Policies": c.finding["policies"],
-                   "State": c.state} for c in cases], hide_index=True, use_container_width=True)
-    cid = st.selectbox("Open case", [c.case_id for c in cases])
+    st.dataframe([{"Case": c.case_id, "Product": c.product_id, "Suggested cause": c.finding["headline"].split(":")[0],
+                   "Who": c.finding["segment_text"], "Since": c.finding["onset"], "Customers": c.finding["policies"],
+                   "Status": stage_of(c.state)[1]} for c in cases], hide_index=True, use_container_width=True)
+    ids = [c.case_id for c in cases]
+    want = st.session_state.get("open_case")
+    cid = st.selectbox("Open case", ids, index=ids.index(want) if want in ids else 0)
+    st.session_state.open_case = cid
     case = cm.get(cid)
-    st.subheader(f"{cid}: {case.finding['headline']}")
-    st.write(f"**Affected segment:** {case.finding['segment_text']} (precision {case.finding['segment_precision']:.1%}). "
-             f"**Onset:** {case.finding['onset']}. **State:** `{case.state}`")
+    st.subheader(f"{cid}: {case.finding['headline'].split(':')[0]}")
+    stepper(case.state)
+    cur = currency_of(conn).get(case.product_id, "")
+    over = conn.execute("SELECT difference FROM results WHERE run_id=? AND result='Discrepancy' AND transaction_id IN "
+                        "(SELECT value FROM json_each(?))", (case.run_id, json.dumps(case.finding["transaction_ids"])))
+    over = sum((Decimal(x[0]) for x in over if x[0] and Decimal(x[0]) > 0), Decimal(0))
+    m = st.columns(4)
+    m[0].metric("Customers affected", f"{case.finding['policies']:,}")
+    m[1].metric("Transactions", f"{len(case.finding['transaction_ids']):,}")
+    m[2].metric("Charged above approved", cur_money(cur, over))
+    m[3].metric("Refund worksheet", cur_money(cur, case.worksheet["total"]) if case.worksheet else "not prepared")
+    st.write(f"**Who:** {case.finding['segment_text']}. **Since:** {case.finding['onset']}. The suggested cause "
+             f"explains {case.finding['segment_precision']:.1%} of this segment; a reviewer confirms or dismisses it.")
     who = st.text_input("Acting as (your name)", key=f"who_{cid}", placeholder="e.g. ravi.analyst")
     actions = next_actions(case.state)
     if actions:
@@ -479,9 +777,17 @@ def page_cases(conn):
             rate = Decimal(str(pct)) / 100
             if rate:
                 rate_to = st.date_input("Interest up to", value=date(2026, 12, 31))
+        pay_mode = None
         if act == "verify_fix":
-            st.caption("Verification uses the insurer's newer export (transactions after the fix) and the file of "
-                       "refunds actually paid.")
+            st.caption("Two checks: new transactions after the fix must be clean, and refunds paid must match the "
+                       "approved worksheet exactly.")
+            modes = (["Insurer's refund-paid file (demo data)"] if case.product_id in REFUNDS else []) + [
+                "SIMULATED: every approved refund paid exactly", "SIMULATED: 3 refunds missed, 2 short-paid"]
+            if case.product_id == "C-HEALTH":
+                st.info("The demo has no Book C transactions after a fix date yet, so the forward check will stay "
+                        "pending (the case cannot close on missing evidence). The refund reconciliation still runs.")
+            pay_mode = st.radio("Refund payments to reconcile", modes, key=f"pay_{cid}",
+                                help="No real payment is made. Simulated files are built from the approved worksheet.")
         if st.button(f"Do: {act}", disabled=not who.strip() and act != "verify_fix"):
             try:
                 w = who.strip()
@@ -501,11 +807,17 @@ def page_cases(conn):
                 elif act == "verify_fix":
                     versions = db.load_rule_versions(conn)
                     new = load_export(POSTFIX) if case.product_id == "A-LOAN" else []
-                    if case.product_id == "B-MOTOR":
+                    if case.product_id in ("B-MOTOR", "C-HEALTH"):  # their exports already run past the fix date
                         txns, _, _ = engine_inputs(st.session_state.db_path, case.run_id, 0)
-                        new = [t for t in txns if t.product_id == "B-MOTOR"]
-                    # Book C has no refund-paid export yet: every approved refund shows as not paid
-                    paid = load_refunds_paid(REFUNDS[case.product_id]) if case.product_id in REFUNDS else []
+                        new = [t for t in txns if t.product_id == case.product_id]
+                    rows = case.worksheet["rows"] if case.worksheet else []
+                    if pay_mode and pay_mode.startswith("Insurer"):
+                        paid = load_refunds_paid(REFUNDS[case.product_id])
+                    elif pay_mode and "missed" in pay_mode:
+                        paid = [(r["policy_id"], Decimal(r["total"]) - (Decimal("10") if i < 2 else 0))
+                                for i, r in enumerate(rows[3:])]
+                    else:
+                        paid = [(r["policy_id"], Decimal(r["total"])) for r in rows]
                     _, fwd, ref = cm.verify_fix(cid, new, versions, paid)
                     st.session_state[f"verify_{cid}"] = (fwd, ref)
                 elif act == "close":
@@ -594,9 +906,20 @@ def page_cases(conn):
 
 
 def page_evidence(conn):
-    st.title("Evidence record")
-    st.markdown("Every result (with its calculation), rule sign-off and case action is in a SHA-256 hash chain. "
-                "Approvals, sign-offs, closures and run reports are signed with Ed25519.")
+    head(EV, "Every result, rule sign-off, case action and report is in a tamper-evident chain. Verify all of it, "
+             "inspect one record, or tamper with a result and watch the check catch it.")
+    with st.expander("What this proves, and what it does not"):
+        st.markdown(
+            "- **Proves integrity:** each record holds the SHA-256 of what it vouches for and of the previous record. "
+            "Changing any stored result, rule, case event or report afterwards is detected, down to the record.\n"
+            "- **Signatures:** approvals, sign-offs, closures and reports are signed with Ed25519; the public keys are "
+            "in the chain.\n"
+            "- **Does not prove source authenticity:** it shows the insurer's export was not changed *after* RateAttest "
+            "read it, not that the export was right when produced.\n"
+            "- **Does not prove identity:** in this demo anyone can type a name, and a key is created for that name. "
+            "In production, signing keys sit behind the insurer's single sign-on or a hardware key.\n"
+            "- An insider who can rewrite the whole chain and keys could forge it; anchoring the chain head outside "
+            "the insurer (e.g. sent to the auditor) closes that gap.")
     n = conn.execute("SELECT COUNT(*) FROM evidence_log").fetchone()[0] if _has(conn, "evidence_log") else 0
     st.metric("Evidence records", f"{n:,}")
     if st.button("Verify the whole record now"):
@@ -624,6 +947,27 @@ def page_evidence(conn):
             st.warning(f"{tid} now shows Verified. Press 'Verify the whole record now'.")
         else:
             st.error("No such transaction in this run.")
+    st.subheader("Inspect one record")
+    i1, i2 = st.columns([3, 1])
+    ref = i1.text_input("Transaction ID, case ID or record number", "A-T0000001")
+    if i2.button("Inspect", use_container_width=True) and n:
+        q = ref.strip()
+        rec = (conn.execute("SELECT * FROM evidence_log WHERE seq=?", (int(q),)).fetchone() if q.isdigit() else
+               conn.execute("SELECT * FROM evidence_log WHERE ref LIKE ? ORDER BY seq DESC LIMIT 1", (f"%{q}%",)).fetchone())
+        if not rec:
+            st.warning(f"No evidence record matches {q!r}.")
+        else:
+            from rateattest.evidence import _record_hash
+
+            ok = _record_hash(rec["seq"], rec["at"], rec["kind"], rec["ref"], rec["payload_hash"],
+                              rec["prev_hash"]) == rec["record_hash"]
+            (st.success if ok else st.error)(
+                f"Record #{rec['seq']} ({rec['kind']} {rec['ref']}): its hash "
+                f"{'matches' if ok else 'does NOT match'} its contents. Signed by: {rec['signer'] or 'not signed'}.")
+            st.json({k: rec[k] for k in ("seq", "at", "kind", "ref", "payload_hash", "prev_hash", "record_hash",
+                                         "signer")}, expanded=False)
+            st.caption("This checks one record's own hash. 'Verify the whole record now' also checks the chain links, "
+                       "every signature and that the stored row still matches.")
     with st.expander("Latest evidence records"):
         if n:
             st.dataframe([dict(r) for r in conn.execute(
@@ -632,7 +976,7 @@ def page_evidence(conn):
 
 
 def page_score(conn):
-    st.title("Scorecard against the hidden answer key")
+    st.subheader("Scorecard against the hidden answer key")
     st.caption("The data generator wrote an answer key that RateAttest never reads. This page compares the run with it.")
     run_id = st.session_state.get("run_id")
     if not run_id:
@@ -650,7 +994,7 @@ def page_score(conn):
 
 
 def page_ai_usage(conn):
-    st.title("AI usage")
+    st.subheader("AI usage")
     uconn = usage_db()
     llm = LLM(uconn)
     st.write("Configured providers:", ", ".join(llm.available) or "none")
@@ -679,11 +1023,9 @@ GATE_SAMPLE = {
 
 
 def page_gate(conn):
-    st.title("Quote Gate")
+    head(QG, "The same check before a price reaches the customer: PASS, BLOCK or REVIEW, with the approved premium "
+             "and the rule. Exact arithmetic; no language model in the decision.")
     st.markdown(
-        "The same engine, **before** the price reaches the customer. Rating inputs and the quoted premium go in; "
-        "**allow**, **block** or **refer** comes out, with the approved premium and the rule. No language model "
-        "is involved in the decision.\n\n"
         "Agent guardrails check whether an AI agent *may* act. None checks that the price it quotes is the "
         "*approved* one. Here the insurer's AI sales agent prices with the bank's own calculator, which carries an "
         "unfiled 1.70 loading (the HDFC ERGO case), and its control says it must ask the gate before it confirms.")
@@ -693,7 +1035,9 @@ def page_gate(conn):
                    "first (Rule Book page).")
     gate = lambda req: check_quote(req, book).to_json()  # noqa: E731
 
-    chat, direct = st.tabs(["AI sales agent (live)", "Check a quote directly"])
+    quick, chat, direct = st.tabs(["Check a premium", "AI sales agent (live)", "Request as JSON (for systems)"])
+    with quick:
+        _gate_quick(book)
     with chat:
         buggy = st.toggle("The bank's calculator has the unfiled loading (switch off to see the fixed calculator)",
                           value=True)
@@ -737,6 +1081,76 @@ def page_gate(conn):
                 st.json(out, expanded=False)
 
 
+GATE_SCENARIOS = {
+    "Bank calculator with the unfiled loading": ("gold", 36, 200000, "1530"),
+    "Correct price": ("gold", 36, 200000, "900"),
+    "Personal loan, 4 years": ("personal", 48, 500000, "5950"),
+    "Home loan (no loading)": ("home", 120, 2500000, "12750"),
+    "Tenure missing": ("gold", None, 200000, "1530"),
+}
+GATE_LABEL = {"allow": "PASS", "block": "BLOCK", "refer": "REVIEW"}
+
+
+def _gate_quick(book) -> None:
+    st.markdown("Loan-linked credit life cover at a bank (Book A). Pick a scenario or type your own.")
+    pick = st.radio("Scenario", list(GATE_SCENARIOS), horizontal=True, key="gq_pick")
+    lt, ten, amt, prem = GATE_SCENARIOS[pick]
+    mode = st.toggle("I'll enter the approved premium myself", key="gq_mode",
+                     help="Off: the approved premium comes from the signed-off Rule Book. On: you supply it.")
+    c = st.columns(4)
+    loan_types = ["gold", "personal", "security", "home", "business"]
+    loan_type = c[0].selectbox("Loan type", loan_types, index=loan_types.index(lt), key=f"gq_lt_{pick}")
+    tenure = c[1].number_input("Tenure (months)", 0, 600, ten or 0, key=f"gq_ten_{pick}",
+                               help="0 = not given (the gate will refer it to a person)")
+    amount = c[2].number_input("Loan amount (Rs)", 0, 100_000_000, amt, step=10000, key=f"gq_amt_{pick}")
+    proposed = c[3].text_input("Proposed premium (Rs)", prem, key=f"gq_p_{pick}")
+    approved_in = st.text_input("Approved premium (Rs)", "900", key="gq_appr") if mode else None
+    if st.button("Check", type="primary", key="gq_go"):
+        try:
+            if Decimal(proposed.replace(",", "")) <= 0:
+                raise ValueError
+        except (ValueError, ArithmeticError):
+            st.error("Enter the proposed premium as a number above zero, e.g. 1530.")
+            return
+        if mode:
+            try:
+                tol = next((v.tolerance for v in book if v.product_id == "A-LOAN"), Decimal(1))
+                g = compare_given(approved_in.replace(",", ""), proposed.replace(",", ""), tol)
+            except (ValueError, ArithmeticError):
+                st.error("Enter the approved premium as a number above zero.")
+                return
+            decision, appr, diff, why, rule = (g["decision"], g["approved"], g["difference"],
+                                               f"Compared with the approved figure you entered (tolerance {g['tolerance']}).",
+                                               "your figure, not the Rule Book")
+        else:
+            if not book:
+                st.warning("No signed-off rules in this workspace. Sign off the Rule Book first (Source Reader).")
+                return
+            attrs = {"loan_type": loan_type, "tenure_months": str(int(tenure)) if tenure else None,
+                     "sum_insured": str(int(amount)) if amount else None}
+            g = check_quote({"product_id": "A-LOAN", "jurisdiction": "IN", "term_start": date.today().isoformat(),
+                             "channel": "bank", "attributes": attrs, "quoted_premium": proposed.replace(",", "")}, book)
+            decision, appr, diff, why, rule = (GATE_LABEL[g.decision], g.approved_premium, g.difference, g.message,
+                                               g.rule_version_id or "none")
+        show = {"PASS": st.success, "BLOCK": st.error, "REVIEW": st.warning}[decision]
+        show(f"## {decision}")
+        m = st.columns(3)
+        m[0].metric("Proposed", f"Rs {money(proposed.replace(',', ''))}")
+        m[1].metric("Approved", f"Rs {money(appr)}" if appr else "not computed")
+        m[2].metric("Difference", f"Rs {money(diff)}" if diff else "n/a")
+        if decision == "BLOCK" and diff:
+            st.markdown(f"**Overcharge prevented:** Rs {money(diff)} on this one customer "
+                        f"({Decimal(diff) / Decimal(appr) * 100:.0f}% above the approved premium).")
+        elif decision == "REVIEW" and not appr:
+            st.markdown("**A rating detail is missing,** so nothing can be priced. A person must complete it; nothing is guessed.")
+        elif decision == "REVIEW":
+            st.markdown("**Below the approved premium.** Not a customer harm, but a person should check it.")
+        st.write(f"**Why:** {why}  \n**Rule:** {rule}")
+        if not mode and g.trace:
+            with st.expander("How the approved premium is built"):
+                st.dataframe(g.trace, hide_index=True, use_container_width=True)
+
+
 def _gate_panel(turn: dict) -> None:
     g = turn["gate"]
     head = {"CONFIRMED": "Gate allowed the price", "ON HOLD": "Gate blocked the price",
@@ -758,7 +1172,8 @@ def _gate_panel(turn: dict) -> None:
 
 
 def page_attest(conn):
-    st.title("Attestation report")
+    head(REP, "The one page a CRO or compliance head signs: coverage, exceptions, customer impact, cases, evidence "
+              "status and who signed. Prepared by one person, signed by another.")
     st.markdown(
         "Regulators ask a named senior person to attest that customers paid what was approved. In its review of "
         "general insurance pricing attestations, the UK FCA found that **only 11 of 66 firms** had records meeting "
@@ -844,7 +1259,7 @@ def page_attest(conn):
 
 
 def page_hdfc(conn):
-    st.title("HDFC-style demo: the loading the insurer's own tests cannot see")
+    st.subheader("The loading the insurer's own tests cannot see")
     st.markdown(
         "In the HDFC ERGO case, loan-linked cover sold through the bank was priced up to 70% above the filed rates "
         "for years, until IRDAI ordered refunds. A wrong premium like this survives because the insurer's own "
@@ -924,7 +1339,7 @@ FIT = [
 
 
 def page_fit(conn):
-    st.title("Where RateAttest fits")
+    st.subheader("Where RateAttest fits")
     st.markdown("Pricing tools help insurers **build** the right price, and core systems **charge** it. RateAttest "
                 "gives whoever signs the attestation **independent evidence** that customers were charged what was "
                 "approved, and it goes on until the fix is verified.")
@@ -965,7 +1380,8 @@ def playground_db() -> sqlite3.Connection:
 
 
 def page_play(conn):
-    st.title("Try it yourself")
+    head(PLAY, "Your own numbers: check one premium, or upload an export. Same engine, same signed-off rules, no "
+               "language model; kept apart from the demo data.")
     st.markdown("Use your own numbers. Change a rating detail or the premium and see what RateAttest says and why, "
                 "or upload a whole export. The same engine, the same signed-off rules, no language model.")
     book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
@@ -1033,24 +1449,69 @@ def page_play(conn):
         st.caption("Edit a premium or a rating detail in the sample, then upload it. Core columns: "
                    "transaction_id, policy_id, product_id, jurisdiction, txn_type, txn_date, term_start, term_end, "
                    "channel, discounts_recorded, premium_charged; every other column is a rating detail.")
+        with st.expander("Schema: required columns and formats"):
+            st.markdown(
+                "| Column | Format | Example |\n|---|---|---|\n"
+                "| transaction_id | text, unique | A-T0000001 |\n| policy_id | text | A0000001 |\n"
+                "| product_id | A-LOAN, B-MOTOR or C-HEALTH | A-LOAN |\n| jurisdiction | IN or US-CA | IN |\n"
+                "| txn_type | new, renewal, endorsement, cancellation | new |\n"
+                "| txn_date, term_start, term_end | YYYY-MM-DD | 2024-05-01 |\n| channel | text | bank |\n"
+                "| discounts_recorded | codes separated by \\|, may be empty | ONLINE\\|MULTI |\n"
+                "| premium_charged | number, no currency sign | 1530 |\n\n"
+                "Every other column is a rating detail (for Book A: loan_type, tenure_months, sum_insured). An empty "
+                "rating detail is allowed: that row comes out as Unable to Verify. CSV, UTF-8, up to 20,000 rows.")
         up = st.file_uploader("Your export (CSV, up to 20,000 rows)", type=["csv"])
-        if up is not None and st.button("Check every row"):
-            pconn = playground_db()
+        if up is None:
+            st.session_state.pop("play_check", None)
+        elif st.session_state.get("play_check", (None,))[0] != (up.name, up.size):
             updir = Path(tempfile.mkdtemp(dir=Path(st.session_state.db_path).parent))
             tmp = updir / (re.sub(r"[^A-Za-z0-9_.-]", "_", up.name) or "upload.csv")
             tmp.write_bytes(up.getvalue())
-            try:
-                if len(up.getvalue().splitlines()) > 20_001:
-                    raise ValueError("more than 20,000 rows; split the file")
-                with st.spinner("Recalculating every row..."):
-                    t0 = time.time()
-                    s = run_check(pconn, [tmp])
-                    findings = investigate_run(pconn, s.run_id)
-                st.session_state.play_run = (s.run_id, round(time.time() - t0, 1), up.name,
-                                             [(f.headline(), f.segment_text(), str(f.onset), f.policies) for f, _ in findings])
-            except ValueError as exc:
-                st.session_state.pop("play_run", None)
-                st.error(f"The file could not be read: {exc}")
+            with st.spinner("Validating every row..."):
+                txns, problems, n_rows = validate_export(tmp)
+            st.session_state.play_check = ((up.name, up.size), str(tmp), len(txns), problems, n_rows)
+            st.session_state.pop("play_run", None)
+        if st.session_state.get("play_check"):
+            _, tmp, n_ok, problems, n_rows = st.session_state.play_check
+            tmp = Path(tmp)
+            (st.success if not problems else st.warning if n_ok else st.error)(
+                f"Validation: {n_rows:,} rows read, {n_ok:,} valid, {n_rows - n_ok:,} with problems"
+                + (f" ({len(problems)} problems listed)" if problems else "") + ".")
+            if problems:
+                st.dataframe(problems, hide_index=True, use_container_width=True)
+            if n_ok:
+                with st.expander("Preview (first 10 rows as uploaded)", expanded=not problems):
+                    import pandas as pd
+
+                    st.dataframe(pd.read_csv(tmp, nrows=10, dtype=str, keep_default_na=False), hide_index=True)
+                label = "Check every row" if not problems else f"Check the {n_ok:,} valid rows only"
+                if st.button(label, type="primary"):
+                    pconn = playground_db()
+                    run_file = tmp
+                    if problems:  # write only the valid rows; nothing is fixed or filled in
+                        import csv as _csv
+
+                        bad = {p["row"] for p in problems}
+                        src = tmp.read_bytes().decode("utf-8-sig").splitlines()
+                        run_file = tmp.with_name("valid_" + tmp.name)
+                        rows_out = [ln for k, ln in enumerate(src, start=1) if k == 1 or k not in bad]
+                        run_file.write_text("\n".join(rows_out) + "\n", encoding="utf-8")
+                        _ = _csv
+                    prog = st.progress(0.1, "Recalculating every row from the signed-off rules...")
+                    try:
+                        t0 = time.time()
+                        s = run_check(pconn, [run_file])
+                        prog.progress(0.7, "Looking for patterns...")
+                        findings = investigate_run(pconn, s.run_id)
+                        prog.progress(1.0, "Done.")
+                        st.session_state.play_run = (s.run_id, round(time.time() - t0, 1), up.name if up else tmp.name,
+                                                     [(f.headline(), f.segment_text(), str(f.onset), f.policies)
+                                                      for f, _ in findings])
+                    except ValueError as exc:
+                        st.session_state.pop("play_run", None)
+                        st.error(f"The file could not be checked: {exc}. Nothing was substituted.")
+            else:
+                st.error("No valid rows to check. Fix the problems above and upload again; no sample data is used instead.")
         if "play_run" in st.session_state:
             run_id, secs, name, finds = st.session_state.play_run
             pconn = playground_db()
@@ -1067,6 +1528,15 @@ def page_play(conn):
                 r["reason"] = reason_text(r.pop("reason_code"))
             order = {"Discrepancy": 0, "Unable to Verify": 1, "Verified": 2}
             st.dataframe(sorted(rows, key=lambda r: order[r["result"]])[:2000], hide_index=True, use_container_width=True)
+            o1, o2 = st.columns([3, 1])
+            pick = o1.selectbox("Open one of your rows in Investigations", [r["transaction_id"] for r in
+                                sorted(rows, key=lambda r: order[r["result"]])[:2000]])
+            if o2.button("Investigate", use_container_width=True):
+                goto(INV, inv_source="upload", inv_tid=pick)
+            if st.button("Clear my upload"):
+                for k in ("play_run", "play_check"):
+                    st.session_state.pop(k, None)
+                st.rerun()
             if finds:
                 st.markdown("**Patterns found in your file**")
                 st.dataframe([{"What went wrong": h, "Who": w, "Since": o, "Policies": p} for h, w, o, p in finds],
@@ -1074,25 +1544,23 @@ def page_play(conn):
 
 
 PAGES = {
-    "Start here": page_home, "Try it yourself": page_play, "Rule Book & AI Source Reader": page_rules, "Attestation board": page_board,
-    "Attestation report": page_attest, "HDFC-style demo": page_hdfc,
-    "Why this premium?": page_why, "Cases & remediation": page_cases, "Evidence": page_evidence,
-    "Quote Gate": page_gate, "Where RateAttest fits": page_fit, "Scorecard": page_score, "AI usage": page_ai_usage,
+    OV: page_overview, TV: page_board, INV: page_why, REM: page_cases, REP: page_attest, EV: page_evidence,
+    QG: page_gate, SR: page_rules, PLAY: page_play, GUIDE: page_guide,
 }
 
 TOUR = [
-    ("Attestation board", "Every one of 41,012 premiums has been recalculated from the signed-off rules. Each gets "
-     "exactly one result: Verified, Discrepancy or Unable to Verify."),
-    ("HDFC-style demo", "The insurer's own tests pass, yet bank customers pay an unfiled 70% loading. See why the tests "
-     "miss it and how RateAttest catches it, before and after the sale."),
-    ("Why this premium?", "Pick any transaction and see the approved premium built step by step, with the rule and "
-     "source page behind each step."),
-    ("Cases & remediation", "Six root causes were found automatically. Open CASE-0001, walk it as two people (a second "
-     "person must approve the refunds), then build the signed case file for a remediation firm."),
-    ("Attestation report", "Prepare the one page the CRO signs, ask the AI for a board note (every number checked by "
-     "code), then sign it as someone else."),
-    ("Evidence", "Verify the whole record, tamper with a result, verify again: the check names the exact record."),
-    ("Try it yourself", "Now use your own numbers: change any rating detail or premium, or upload an export."),
+    (OV, "Insurers file approved rates, then charge customers through many systems. Nobody independently checks the "
+         "premium actually charged. RateAttest does, for every transaction. These numbers come from the loaded data."),
+    (QG, "Before a price reaches a customer: the bank's calculator quotes Rs 1,530 for a gold loan, but the approved "
+         "premium is Rs 900. Press Check to see the gate block it."),
+    (TV, "Every premium has been recalculated from the signed-off rules. Filter, search, and open any transaction."),
+    (INV, "One discrepancy, explained: the facts the engine computed, the suggested cause (a person must confirm "
+          "it), and the evidence behind it."),
+    (REM, "The suggested cause covers thousands of customers since 2017. Here is who is affected and how much."),
+    (REM, "Walk the case: review, refund worksheet, approval by a different person, fix and payment checks. "
+          "Payments are simulated and labelled."),
+    (REP, "The one page a CRO or compliance head signs. Prepare it, then sign it as someone else."),
+    (EV, "Verify the whole evidence record, tamper with a result, and verify again: the check names the record."),
 ]
 
 
@@ -1101,34 +1569,45 @@ def tour_banner() -> None:
     if i is None:
         return
     page, what = TOUR[i]
-    st.info(f"**Guided tour, step {i + 1} of {len(TOUR)}: {page}.** {what}")
+    st.info(f"**Guided demo, step {i + 1} of {len(TOUR)}.** {what}")
     a, b, c = st.columns([1, 1, 4])
     if i > 0 and a.button("Back", key="tour_back"):
-        st.session_state.tour = i - 1
-        st.session_state.goto = TOUR[i - 1][0]
-        st.rerun()
+        goto(TOUR[i - 1][0], tour=i - 1)
     if b.button("Next" if i + 1 < len(TOUR) else "Finish", key="tour_next", type="primary"):
-        st.session_state.tour = i + 1 if i + 1 < len(TOUR) else None
-        st.session_state.goto = TOUR[i + 1][0] if i + 1 < len(TOUR) else "Start here"
-        st.rerun()
-    if c.button("End the tour", key="tour_end"):
+        if i + 1 < len(TOUR):
+            goto(TOUR[i + 1][0], tour=i + 1)
+        goto(OV, tour=None)
+    if c.button("Exit the demo", key="tour_end"):
         st.session_state.tour = None
         st.rerun()
+
+
+def reset_demo() -> None:
+    reset_workspace(fresh=False)
+    keep = {"db_path", "ai_calls"}
+    for k in list(st.session_state):
+        if k not in keep:
+            del st.session_state[k]
+    st.session_state.run_id = RUN_ID
 
 
 conn = session_db()
 if "goto" in st.session_state:  # a page change asked for after the menu was drawn: apply it before drawing it
     st.session_state.nav = st.session_state.pop("goto")
 with st.sidebar:
-    st.markdown("### RateAttest")
-    if st.button("Take the 5-minute guided tour", type="primary", use_container_width=True):
-        st.session_state.tour = 0
-        st.session_state.goto = TOUR[0][0]
-        st.rerun()
+    st.markdown("## RateAttest")
+    st.caption("Pricing assurance: independent evidence that every premium charged matches what was approved.")
+    if st.button("Start the guided demo", type="primary", use_container_width=True):
+        goto(TOUR[0][0], tour=0)
     choice = st.radio("Go to", list(PAGES), label_visibility="collapsed", key="nav")
-    st.caption("Independent evidence that every premium charged matches what was approved. Synthetic data only. "
-               "Prototype for the Flarre AI Innovation Challenge 2026.")
-if st.session_state.get("tour") is not None and TOUR[st.session_state.tour][0] != choice:
+    st.divider()
+    if st.button("Reset the demo", use_container_width=True, help="Back to the starting state. The original data is "
+                 "never changed; your uploads and actions in this session are cleared."):
+        reset_demo()
+        goto(OV)
+    st.caption("Synthetic data, simulated payments. Prototype for the Flarre AI Innovation Challenge 2026.")
+tour_i = st.session_state.get("tour")
+if tour_i is not None and TOUR[tour_i][0] != choice:
     st.session_state.tour = None  # the visitor left the tour route
 tour_banner()
 PAGES[choice](conn)
