@@ -7,11 +7,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from rateattest.classify import classify
-from rateattest.exposure import compute_exposure
+from rateattest.exposure import compute_exposure, owed_if_stopped_by
 from rateattest.investigate import describe_segment, match_patterns as find_patterns
 from rateattest.rulebook import load_rulebook, rulebook_hash, select_version, sign_off
 from rateattest.run import investigate_run
-from scoring.score import score_investigation
+from scoring.score import checked_policies, score_investigation
 from tests.test_hand_worked import loan, motor
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +107,9 @@ def test_cancelled_term_owes_on_premium_kept(book):
     e = compute_exposure(["N", "C"], [new, can], results, book)
     [line] = e.lines
     assert (line.transaction_id, line.owed) == ("C", Decimal("210"))  # 510 kept - 300 approved kept
+    # "caught early" dates the term by its sale (April 2017), not by the cancellation row a year later
+    assert owed_if_stopped_by(e, [new, can], date(2017, 5, 1)) == (1, Decimal("210"))
+    assert owed_if_stopped_by(e, [new, can], date(2017, 4, 1)) == (0, Decimal(0))
 
 
 def test_undercharges_are_never_owed(book):
@@ -133,10 +136,16 @@ def test_total_is_the_sum_of_rounded_lines_and_never_negative(book, extras):
 # ---- end to end against the answer key ----
 
 
-def test_investigation_finds_every_planted_cause(full_run):
+def test_investigation_finds_every_planted_cause(full_run, main_run):
     conn, summary, out, _ = full_run
     findings = investigate_run(conn, "R-TEST")
     scored = score_investigation(findings, out / "answer_key")
     assert scored["pass"], scored
     headline = {f.pattern: f.headline() for f, _ in findings}
     assert headline["stale_version"].startswith("Stale rate version: 888 of 888")
+
+    # the demo checks the three main exports only: policies sold after the fix must not count as refund errors
+    conn, _, out = main_run
+    main = score_investigation(investigate_run(conn, "R-MAIN"), out / "answer_key", checked_policies(conn, "R-MAIN"))
+    assert main["pass"], main
+    assert main["unfiled_loading"]["refund total (found / key)"] == "14776790 / 14776790"

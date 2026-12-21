@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -59,6 +59,7 @@ from insurer_sim.release_tests import SPEC_CASES, run_release_tests  # noqa: E40
 from rateattest.cases import TRANSITIONS, CaseError, CaseManager  # noqa: E402
 from insurer_sim.sales_agent import run_turn  # noqa: E402  (the insurer's AI sales agent, for the Quote Gate demo)
 from rateattest.evidence import EvidenceLog, verify_evidence  # noqa: E402
+from rateattest.exposure import compute_exposure, owed_if_stopped_by  # noqa: E402
 from rateattest.gate import check_quote, compare_given  # noqa: E402
 from rateattest.ingest import validate_export, load_export  # noqa: E402
 from rateattest.llm import LLM, LLMError, proxy_usage, usage_summary  # noqa: E402
@@ -303,7 +304,7 @@ def page_overview(conn):
         goto(QG)
     run_id = st.session_state.get("run_id")
     if not run_id:
-        st.info("Nothing has been checked in this workspace yet. Go to Transaction Verification and run the check.")
+        st.info("Nothing has been checked in this workspace yet. Open \"All checked premiums\" and run the check.")
         return
     rows = load_run_data(st.session_state.db_path, run_id, os.path.getmtime(st.session_state.db_path))
     products = sorted({r["product_id"] for r in rows})
@@ -694,7 +695,7 @@ def page_why(conn):
     else:
         c, run_id = conn, st.session_state.get("run_id")
     if not run_id:
-        st.info("Nothing has been checked yet. Run the check on Transaction Verification.")
+        st.info("Nothing has been checked yet. Run the check on \"All checked premiums\".")
         return
     examples = {}
     for label, sql in [("Unfiled bank loading", "SELECT transaction_id FROM results WHERE run_id=? AND "
@@ -718,7 +719,7 @@ def page_why(conn):
     tid = st.text_input("Transaction ID", default).strip().upper()
     res = c.execute("SELECT content_json FROM results WHERE run_id=? AND transaction_id=?", (run_id, tid)).fetchone()
     if not res:
-        st.warning(f"No transaction {tid!r} in this run. Pick one from Transaction Verification or the examples above.")
+        st.warning(f"No transaction {tid!r} in this run. Pick one from \"All checked premiums\" or the examples above.")
         return
     r = json.loads(res[0])
     txn = json.loads(c.execute("SELECT content_json FROM transactions WHERE transaction_id=?", (tid,)).fetchone()[0])
@@ -749,7 +750,7 @@ def page_why(conn):
             if cs.run_id == run_id and tid in cs.finding["transaction_ids"]:
                 case = cs
                 break
-    st.markdown("##### Why was this flagged?")
+    st.markdown("##### Likely cause")
     st.caption("This is a pattern RateAttest found, not proof. A reviewer confirms or rejects it.")
     if case:
         f = case.finding
@@ -758,8 +759,8 @@ def page_why(conn):
                  f"The pattern fits {f['segment_precision']:.0%} of these customers' premiums.")
         st.markdown("##### What happens next")
         st.write(f"Case state: **{stage_of(case.state)[1]}**. Next: "
-                 f"{', '.join(a.replace('_', ' ') for a in next_actions(case.state)) or 'nothing'}.")
-        if st.button(f"Open {case.case_id} in Customer Impact & Remediation", type="primary"):
+                 f"{', '.join(action_text(a) for a in next_actions(case.state)) or 'nothing'}.")
+        if st.button(f"Open {case.case_id} in \"Customer impact & fix\"", type="primary"):
             goto(REM, open_case=case.case_id)
     elif r["result"] == "Discrepancy":
         st.info("No pattern groups this transaction with others yet. A reviewer looks at it on its own.")
@@ -770,7 +771,7 @@ def page_why(conn):
                        (f"{run_id}/{tid}",)).fetchone() if _has(c, "evidence_log") else None
         if ev:
             st.write(f"Evidence record #{ev['seq']} at {ev['at']}, hash `{ev['record_hash'][:32]}...`.")
-            if st.button("Inspect it on Evidence & Audit Trail"):
+            if st.button("Inspect it in \"Verify the evidence\""):
                 goto(EV, ev_ref=tid)
         st.json(txn, expanded=False)
 
@@ -796,12 +797,41 @@ def stepper(state: str) -> None:
         st.error("The fix check failed: something is still wrong. Report a new fix, then verify again.")
 
 
+ACTION_TEXT = {
+    "start_review": "Start the review", "confirm_cause": "Confirm the cause", "dismiss": "Dismiss the case",
+    "prepare_remediation": "Prepare the refund worksheet", "approve_remediation": "Approve the refunds (second person)",
+    "report_fix": "Record the insurer's fix", "verify_fix": "Check the fix and the payments", "close": "Close the case",
+}
+
+
+def action_text(a: str) -> str:
+    return ACTION_TEXT.get(a, a.replace("_", " ").capitalize())
+
+
 def next_actions(state: str) -> list[str]:
     """Derived from the case state machine itself, so the UI can never offer an illegal step."""
     acts = [a for a, (src, _) in TRANSITIONS.items() if state in src and not a.startswith("verification_")]
     if state == "fix_reported":
         acts.append("verify_fix")
     return sorted(acts, key=lambda a: a == "dismiss")  # the forward step first, dismissal last
+
+
+def early_catch(cid: str, case, cur: str) -> None:
+    """What the refund would have been had the error been stopped 30 days after it started."""
+    total = Decimal(case.worksheet["total_refund"])
+    if not total:
+        return
+    key = f"early_{cid}_{case.worksheet_hash}"
+    if key not in st.session_state:
+        txns, results, versions = engine_inputs(st.session_state.db_path, case.run_id, 0)
+        ids = set(case.finding["transaction_ids"])
+        e = compute_exposure(case.finding["transaction_ids"], txns, results, versions)
+        cutoff = date.fromisoformat(str(case.finding["onset"])) + timedelta(days=30)
+        st.session_state[key] = owed_if_stopped_by(e, [t for t in txns if t.transaction_id in ids], cutoff)
+    n, owed = st.session_state[key]
+    st.info(f"**If this had been caught and stopped 30 days after it started:** {cur_money(cur, owed)} owed on {n:,} "
+            f"policies, instead of {cur_money(cur, total)} on {case.worksheet['policies']:,} "
+            "(refunds only, before interest).")
 
 
 def page_cases(conn):
@@ -834,6 +864,11 @@ def page_cases(conn):
     m[1].metric("Transactions", f"{len(case.finding['transaction_ids']):,}")
     m[2].metric("Charged above approved", cur_money(cur, over))
     m[3].metric("Refund worksheet", cur_money(cur, case.worksheet["total"]) if case.worksheet else "not prepared")
+    if case.worksheet and over != Decimal(case.worksheet["total_refund"]):
+        st.caption("**Why these two totals differ:** \"charged above approved\" adds up every flagged row, so a "
+                   "cancelled policy is in it twice (the sale and the cancellation). The worksheet refunds each customer "
+                   "once: on the premium the insurer kept if the policy was cancelled, and only for the days in force "
+                   "after a mid-term change.")
     l1, l2, l3 = st.columns(3)
     if l1.button("Open an affected transaction", use_container_width=True):
         goto(INV, inv_source="demo", inv_tid=case.finding["transaction_ids"][0])
@@ -846,7 +881,8 @@ def page_cases(conn):
     who = st.text_input("Acting as (your name)", key=f"who_{cid}", placeholder="e.g. ravi.analyst")
     actions = next_actions(case.state)
     if actions:
-        act = st.radio("Next action", actions, horizontal=True, key=f"act_{cid}_{case.state}")
+        act = st.radio("Next action", actions, horizontal=True, key=f"act_{cid}_{case.state}",
+                       format_func=action_text)
         note = ""
         fix_date, change_ref = date(2025, 10, 1), ""
         if act == "dismiss":
@@ -874,7 +910,7 @@ def page_cases(conn):
                         "pending (the case cannot close on missing evidence). The refund reconciliation still runs.")
             pay_mode = st.radio("Refund payments to reconcile", modes, key=f"pay_{cid}",
                                 help="No real payment is made. Simulated files are built from the approved worksheet.")
-        if st.button(f"Do: {act}", disabled=not who.strip() and act != "verify_fix"):
+        if st.button(action_text(act), disabled=not who.strip() and act != "verify_fix"):
             try:
                 w = who.strip()
                 if act == "start_review":
@@ -926,13 +962,14 @@ def page_cases(conn):
     if case.worksheet:
         ws = case.worksheet
         st.subheader("Refund worksheet")
-        c = st.columns(5)
+        c = st.columns([1, 1.7, 1.4, 1.2, 1.7])
         c[0].metric("Policies", f"{ws['policies']:,}")
-        c[1].metric("Refund", money(ws["total_refund"]))
+        c[1].metric("Refund", cur_money(cur, ws["total_refund"]))
         c[2].metric(f"Interest ({Decimal(ws.get('interest_rate') or 0) * 100:g}% a year)",
                     money(ws.get("total_interest") or 0))
         c[3].metric("Prepared by", ws["prepared_by"])
         c[4].metric("Worksheet hash", case.worksheet_hash[:12])
+        early_catch(cid, case, cur)
         st.dataframe(ws["rows"][:200], hide_index=True, use_container_width=True)
         st.caption(f"Undercharges found but never billed: {ws['undercharges_not_billed']}. "
                    f"Unable to Verify in this segment (at stake, not owed): {ws['unable_to_verify_at_stake']['count']:,} "
@@ -1068,13 +1105,13 @@ def page_score(conn):
     if not run_id:
         st.info("Run the check first.")
         return
-    from scoring.score import score_investigation, score_run
+    from scoring.score import checked_policies, score_investigation, score_run
 
     key = BASE / "answer_key"
     with st.spinner("Scoring..."):
         s = score_run(conn, run_id, key)
         findings = investigate_run(conn, run_id)
-        inv = score_investigation(findings, key)
+        inv = score_investigation(findings, key, checked_policies(conn, run_id))
     st.json(s, expanded=True)
     st.json(inv, expanded=False)
 
@@ -1119,7 +1156,7 @@ def page_gate(conn):
     book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
     if not book:
         st.warning("No signed-off rules in this workspace, so every quote would be referred. Sign off the Rule Book "
-                   "first (Rule Book page).")
+                   "first (More tools, \"Where approved rates come from\").")
     gate = lambda req: check_quote(req, book).to_json()  # noqa: E731
 
     quick, chat, direct = st.tabs(["Check a premium", "AI sales agent (live)", "Request as JSON (for systems)"])
@@ -1269,7 +1306,7 @@ def page_attest(conn):
         "by someone other than its preparer, and written into the evidence chain.")
     run_id = st.session_state.get("run_id")
     if not run_id:
-        st.info("Nothing has been checked yet. Run the check on Transaction Verification.")
+        st.info("Nothing has been checked yet. Run the check on \"All checked premiums\".")
         return
     if not st.session_state.get("att") or st.session_state.att["report"]["run_id"] != run_id:
         with st.spinner("Preparing the report: collecting results and cases, re-verifying the evidence chain..."):
@@ -1420,7 +1457,7 @@ def page_hdfc(conn):
         case = conn.execute("SELECT case_id, run_id, finding_json, state FROM cases WHERE pattern='unfiled_loading' "
                             "ORDER BY case_id DESC LIMIT 1").fetchone()
     if not case:
-        st.info("Run the check (Attestation board) to see the historical case.")
+        st.info("Run the check (\"All checked premiums\") to see the historical case.")
     else:
         f = json.loads(case["finding_json"])
         ids = f["transaction_ids"]
@@ -1435,11 +1472,11 @@ def page_hdfc(conn):
         st.write(f"**Found automatically:** {f['headline']}. **Who:** {f['segment_text']}. Case {case['case_id']} "
                  f"is `{case['state']}`.")
         st.markdown(
-            "- **Cases & remediation**: walk this case to a refund worksheet approved by a second person, hand it "
+            "- **Customer impact & fix**: walk this case to a refund worksheet approved by a second person, hand it "
             "to a remediation firm as a signed case file, then verify the fix. After the reported fix, 44 "
             "security-loan policies are still overcharged, so the case cannot close.\n"
-            "- **Quote Gate**: chat with the insurer's AI sales agent, which must ask the gate before it confirms "
-            "a price.\n- **Attestation report**: the case appears as an exception on the page the CRO signs.")
+            "- **Check a premium**: chat with the insurer's AI sales agent, which must ask the gate before it confirms "
+            "a price.\n- **Pricing assurance report**: the case appears as an exception on the page the CRO signs.")
 
 
 FIT = [
@@ -1729,6 +1766,8 @@ if "goto" in st.session_state:  # a page change asked for after the menu was dra
     target = st.session_state.pop("goto")
     sec = section_of(target)
     st.session_state.more = None if sec else target
+    if not sec:
+        st.session_state.nav = None  # a More-tools page is open: no section is highlighted
     if sec:
         st.session_state.nav = sec
         st.session_state[f"sub_{sec}"] = target
@@ -1751,10 +1790,10 @@ with st.sidebar:
     st.caption("Demonstration: synthetic data, simulated payments. Flarre AI Innovation Challenge 2026.")
 page = st.session_state.get("more")
 if not page:
-    subs = SECTIONS[st.session_state.get("nav", "Home")]
+    subs = SECTIONS[st.session_state.get("nav") or "Home"]
     page = subs[0]
     if len(subs) > 1:
-        page = st.radio("Section", subs, horizontal=True, key=f"sub_{st.session_state.nav}",
+        page = st.radio("Section", subs, horizontal=True, key=f"sub_{st.session_state.get('nav') or 'Home'}",
                         label_visibility="collapsed")
 tour_i = st.session_state.get("tour")
 if tour_i is not None and TOUR[tour_i][0] != page:

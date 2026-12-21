@@ -36,7 +36,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Python 3.12.
 ```bash
 uv sync
 uv run python -m insurer_sim.generate   # writes data/exports/ and answer_key/ (seed 2026)
-uv run python -m rateattest.run --sign-off-as yourname data/exports/*.csv
+uv run python -m rateattest.run --sign-off-as yourname data/exports/book{A,B,C}_export.csv
 uv run python -m scoring.score          # compares the latest run with the answer key
 uv run python -m rateattest.evidence    # auditor's check: chain, signatures, every stored row
 uv run pytest
@@ -113,12 +113,14 @@ a recomputed premium.
 |---|---|---|---|
 | A | Loan-linked cover, India, modelled on the IRDAI order against HDFC ERGO (Dec 2026) | ~20,600 policies, FY2017-18 to Dec 2025 | 1 (rate per 1,000 by loan type and tenure band) |
 | B | Personal motor, California-style, modelled on Auto & General, Sompo and Occidental | ~4,000 policies, ~9,200 transactions, Dec 2022 to Dec 2025 | 3 (v2 +6%, v3 the 28.8% cut from 1 Aug 2024) |
+| C | Individual health renewals, India, modelled on Universal Sompo (Bombay HC, Nov 2026) and Star Health (IRDAI, Nov 2026) | ~3,000 policies, ~10,500 transactions | 2 (the senior 10% renewal cap and the 90-day collection window are rule steps) |
 
 Planted scenarios (proposal Table 9): unfiled 1.70/1.20 loading (1), online discount dropped on mid-term
 changes (2), rate cut not applied (3), territory T3 priced as T4 (4), valid endorsements (5, 6),
 documented underwriting discretion (7), rounding inside tolerance (8), missing attributes and dates
 with no rule (9), cancellations in the affected segment (10), a segment still wrong after the fix and
-a refund file with a missed, short, duplicate and unlisted payment (11).
+a refund file with a missed, short, duplicate and unlisted payment (11), senior renewal cap not applied (12), renewal
+premium collected too early (13), and two health look-alikes that must not be flagged (14, 15).
 
 **Pricing conventions.** The rule version in force on the term start prices every transaction in that
 term. An export row's premium is the full-term premium in force after that transaction; a
@@ -136,28 +138,39 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
 1. `tests/test_hand_worked.py`: 22 premiums worked out by hand from the filed tables (arithmetic in
    the comments). The engine matches every one to the last digit.
 2. `tests/test_engine_crosscheck.py`: the simulated insurer prices with its own separately written code.
-   On all ~31,000 generated transactions the engine gives the same approved premium, and it refuses
+   On every generated transaction the engine gives the same approved premium, and it refuses
    exactly the transactions the answer key marks as Unable to Verify.
 
-## Current score (seed 2026, all three exports, 31,084 transactions)
+## Current score (seed 2026, the live demo's run: 41,012 transactions, 3 books)
 
 | Metric | Result |
 |---|---|
-| Coverage | 31,084 / 31,084 |
-| Planted errors found | 9,914 / 9,914 |
-| False flags (look-alikes 5-8, and overall) | 0 |
-| Unable to Verify correct, naming the right gap | 295 / 295, none elsewhere |
-| Expected premium exact | 30,789 / 30,789 |
+| Coverage | 41,012 / 41,012 (29,613 Verified, 11,073 Discrepancy, 326 Unable to Verify) |
+| Planted errors found | 11,073 / 11,073 |
+| False flags (look-alikes 5-8, 14 and 15, and overall) | 0 |
+| Unable to Verify correct, naming the right gap | 326 / 326, none elsewhere |
+| Expected premium exact | 40,686 / 40,686 |
 | Documented discretion explained | 151 / 151 |
+| Automated tests | 228, run before every deploy |
 
 ### Investigation (Step 5)
 
 | Planted case | Found | Segment found | Onset | Refund vs answer key |
 |---|---|---|---|---|
-| Unfiled loading | 8,393 of 8,393 reproduce at 1.70 / 1.20 | channel = bank and loan_type in {gold, personal, security} | 2017-04-01 (exact) | Rs 1,48,10,509, every policy exact |
-| Discount dropped | 294 of 294, ONLINE | endorsement, online, from 2024-03-01 | 2024-03-01 (exact) | $19,936.49, exact |
-| Stale rate version | 888 of 888 under v2 | term start 2024-08-01 to 2024-11-30 | 2024-08-01 (exact) | $303,743.87, exact |
-| Wrong factor | 339 of 339, territory T3 -> T4 | territory T3, term start 2025-01-15 to 2025-06-30 | 2025-01-15 (exact) | $40,921.68, exact |
+| Unfiled loading (Book A) | 8,349 of 8,349 reproduce at 1.70 / 1.20 | channel = bank and loan_type in {gold, personal, security} | 2017-04-01 (exact) | Rs 1,47,76,790 on 7,786 policies, exact |
+| Discount dropped (Book B) | 294 of 294, ONLINE | endorsement, online, from 2024-03-01 | 2024-03-01 (exact) | $19,936.49, exact |
+| Stale rate version (Book B) | 888 of 888 under v2 | term start 2024-08-01 to 2024-11-30 | 2024-08-01 (exact) | $303,743.87, exact |
+| Wrong factor (Book B) | 339 of 339, territory T3 -> T4 | territory T3, term start 2025-01-15 to 2025-06-30 | 2025-01-15 (exact) | $40,921.68, exact |
+| Senior renewal cap not applied (Book C) | 1,040 of 1,040 | age 60 and over, terms from 2025-04-02 | 2025-04-02 (exact) | Rs 2,45,86,370 before interest, exact |
+| Premium collected too early (Book C) | 163 of 163 | collected 91-150 days before the renewal date | 2025-07-02 (exact) | nothing owed: the amount is right, the timing is not |
+
+**Two HDFC-style totals, and why they differ.** The app shows Rs 1,58,67,729 "charged above approved" and a refund
+worksheet of Rs 1,47,76,790. The first adds up every flagged row, so a cancelled policy is in it twice: once for the
+sale and once for the cancellation. The worksheet refunds each customer once, on the premium the insurer actually kept.
+The gap of Rs 10,90,939 is exactly the sale rows of the 563 cancelled policies.
+
+**If the same error had been stopped 30 days after it started:** Rs 1,41,660 on 85 policies, instead of Rs 1,47,76,790
+on 7,786. The app shows this figure under each refund worksheet (synthetic data).
 
 ### Remediation and fix verification (Step 6)
 
