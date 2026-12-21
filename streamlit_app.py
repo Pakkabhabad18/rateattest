@@ -191,8 +191,8 @@ def money(x) -> str:
 
 
 OV, TV, INV, REM, REP, EV, QG, SR, PLAY, GUIDE = (
-    "Overview", "Transaction Verification", "Investigations", "Customer Impact & Remediation",
-    "Pricing Assurance Report", "Evidence & Audit Trail", "Quote Gate", "Source Reader", "Try your own data",
+    "Overview", "Transaction Verification", "Investigations", "Remediation",
+    "Attestation", "Evidence & Audit Trail", "Quote Gate", "Source Reader", "Try It Yourself",
     "How It Works")
 WORKFLOW = [  # stage, page, what happens, why, what RateAttest produces
     ("Approved rate", SR, "The filed rate documents become signed-off rule versions, each step cited to its page.",
@@ -264,7 +264,7 @@ def page_overview(conn):
     st.warning("**Demonstration environment.** Three synthetic insurance books with errors planted from public "
                "enforcement cases. No real customers. Your actions stay in your browser session.", icon="🧪")
     a, b, c = st.columns(3)
-    if a.button("Start the guided demo (5 min)", type="primary", use_container_width=True):
+    if a.button("Start the guided demo (3 min)", type="primary", use_container_width=True):
         goto(TOUR[0][0], tour=0)
     if b.button("Explore a discrepancy", use_container_width=True):
         goto(INV, inv_source="demo", inv_tid="A-T0000001")
@@ -691,8 +691,9 @@ def page_why(conn):
         ev = c.execute("SELECT seq, at, record_hash FROM evidence_log WHERE kind='result' AND ref=?",
                        (f"{run_id}/{tid}",)).fetchone() if _has(c, "evidence_log") else None
         if ev:
-            st.write(f"Evidence record #{ev['seq']} at {ev['at']}, hash `{ev['record_hash'][:32]}...`. Verify the "
-                     "whole chain on Evidence & Audit Trail.")
+            st.write(f"Evidence record #{ev['seq']} at {ev['at']}, hash `{ev['record_hash'][:32]}...`.")
+            if st.button("Inspect it on Evidence & Audit Trail"):
+                goto(EV, ev_ref=tid)
         st.json(txn, expanded=False)
 
 
@@ -755,6 +756,13 @@ def page_cases(conn):
     m[1].metric("Transactions", f"{len(case.finding['transaction_ids']):,}")
     m[2].metric("Charged above approved", cur_money(cur, over))
     m[3].metric("Refund worksheet", cur_money(cur, case.worksheet["total"]) if case.worksheet else "not prepared")
+    l1, l2, l3 = st.columns(3)
+    if l1.button("Open an affected transaction", use_container_width=True):
+        goto(INV, inv_source="demo", inv_tid=case.finding["transaction_ids"][0])
+    if l2.button("Evidence for this case", use_container_width=True):
+        goto(EV, ev_ref=cid)
+    if l3.button("Attestation report", use_container_width=True):
+        goto(REP)
     st.write(f"**Who:** {case.finding['segment_text']}. **Since:** {case.finding['onset']}. The suggested cause "
              f"explains {case.finding['segment_precision']:.1%} of this segment; a reviewer confirms or dismisses it.")
     who = st.text_input("Acting as (your name)", key=f"who_{cid}", placeholder="e.g. ravi.analyst")
@@ -949,7 +957,7 @@ def page_evidence(conn):
             st.error("No such transaction in this run.")
     st.subheader("Inspect one record")
     i1, i2 = st.columns([3, 1])
-    ref = i1.text_input("Transaction ID, case ID or record number", "A-T0000001")
+    ref = i1.text_input("Transaction ID, case ID or record number", st.session_state.get("ev_ref", "A-T0000001"))
     if i2.button("Inspect", use_container_width=True) and n:
         q = ref.strip()
         rec = (conn.execute("SELECT * FROM evidence_log WHERE seq=?", (int(q),)).fetchone() if q.isdigit() else
@@ -1181,11 +1189,44 @@ def page_attest(conn):
         "by someone other than its preparer, and written into the evidence chain.")
     run_id = st.session_state.get("run_id")
     if not run_id:
-        st.info("Run the check first (Attestation board).")
+        st.info("Nothing has been checked yet. Run the check on Transaction Verification.")
         return
-    a, b = st.columns([2, 1])
-    prep = a.text_input("Prepared by", "ravi.analyst")
-    if b.button("Prepare the report from this run", disabled=not prep.strip()):
+    if not st.session_state.get("att") or st.session_state.att["report"]["run_id"] != run_id:
+        with st.spinner("Preparing the report: collecting results and cases, re-verifying the evidence chain..."):
+            try:  # reading only; nothing is written until someone signs
+                st.session_state.att = {"report": build_report(conn, run_id, "ravi.analyst"), "sig": None}
+            except AttestationError as exc:
+                st.error(str(exc))
+                return
+    g = st.session_state.att["report"]
+    open_cases = [x for x in g["cases"] if x["state"] not in ("closed", "dismissed")]
+    approved = sum(1 for x in g["cases"] if x["worksheet_approved"])
+    impact = ", ".join(f"{p_['product_id']} {cur_money(p_['currency'], p_['overcharged'])}" for p_ in g["products"]
+                       if Decimal(p_["overcharged"]) > 0) or "none"
+    st.markdown("##### At a glance")
+    k = st.columns(4)
+    k[0].metric("Outstanding exceptions", f"{len(open_cases)} cases",
+                help="Open remediation cases; each is a pattern of discrepancies")
+    k[1].metric("Remediation progress", f"{approved} of {len(g['cases'])} approved",
+                help="Cases whose refund worksheet a second person has approved")
+    ev_ = g["evidence"]
+    k[2].metric("Evidence", "Verified" if not ev_["problems"] else f"{ev_['problems']} problems",
+                help=f"{ev_['records']:,} records re-checked when this report was prepared")
+    k[3].metric("Sign-off", "Signed" if st.session_state.att.get("sig") else "Not signed")
+    st.markdown(f"**Customer impact:** {impact} charged above the approved premium.")
+    j1, j2, j3 = st.columns(3)
+    if j1.button("Review the open cases", use_container_width=True):
+        goto(REM)
+    if j2.button("Check the evidence", use_container_width=True):
+        goto(EV)
+    if j3.button("See the discrepancies", use_container_width=True):
+        goto(TV)
+    st.divider()
+    with st.expander("Prepare it again (e.g. after case actions, or as another preparer)"):
+        a, b = st.columns([2, 1])
+        prep = a.text_input("Prepared by", "ravi.analyst")
+        regen = b.button("Prepare again", disabled=not prep.strip())
+    if regen:
         with st.spinner("Collecting results, cases and re-verifying the evidence chain..."):
             try:
                 st.session_state.att = {"report": build_report(conn, run_id, prep), "sig": None}
@@ -1382,8 +1423,11 @@ def playground_db() -> sqlite3.Connection:
 def page_play(conn):
     head(PLAY, "Your own numbers: check one premium, or upload an export. Same engine, same signed-off rules, no "
                "language model; kept apart from the demo data.")
-    st.markdown("Use your own numbers. Change a rating detail or the premium and see what RateAttest says and why, "
-                "or upload a whole export. The same engine, the same signed-off rules, no language model.")
+    if st.button("Reset Try It Yourself", help="Clears your form inputs and uploads; the demo data is untouched"):
+        for k_ in [k_ for k_ in st.session_state if k_.startswith(("play", "ts_", "ch_", "tt_", "pr_", "at_"))]:
+            del st.session_state[k_]
+        st.session_state.up_n = st.session_state.get("up_n", 0) + 1  # a fresh, empty upload box
+        st.rerun()
     book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
     one, many = st.tabs(["Check one premium", "Upload an export (CSV)"])
     with one:
@@ -1460,7 +1504,7 @@ def page_play(conn):
                 "| premium_charged | number, no currency sign | 1530 |\n\n"
                 "Every other column is a rating detail (for Book A: loan_type, tenure_months, sum_insured). An empty "
                 "rating detail is allowed: that row comes out as Unable to Verify. CSV, UTF-8, up to 20,000 rows.")
-        up = st.file_uploader("Your export (CSV, up to 20,000 rows)", type=["csv"])
+        up = st.file_uploader("Your export (CSV, up to 20,000 rows)", type=["csv"], key=f"play_up{st.session_state.get('up_n', 0)}")
         if up is None:
             st.session_state.pop("play_check", None)
         elif st.session_state.get("play_check", (None,))[0] != (up.name, up.size):
@@ -1591,6 +1635,12 @@ def reset_demo() -> None:
     st.session_state.run_id = RUN_ID
 
 
+st.markdown("""<style>
+[data-testid="stMetric"]{background:#f7f9fb;border:1px solid #e6eaef;border-radius:10px;padding:12px 16px}
+[data-testid="stMetricValue"]{font-size:1.7rem}
+h1{font-weight:700;letter-spacing:-.01em}
+.block-container{padding-top:2.2rem;max-width:1200px}
+</style>""", unsafe_allow_html=True)
 conn = session_db()
 if "goto" in st.session_state:  # a page change asked for after the menu was drawn: apply it before drawing it
     st.session_state.nav = st.session_state.pop("goto")
