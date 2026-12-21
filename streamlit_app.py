@@ -52,13 +52,16 @@ if (ROOT / "web_config.json").exists():  # browser build: where the AI proxy liv
 
 from insurer_sim.generate import generate  # noqa: E402  (the fake insurer; RateAttest never imports it)
 from rateattest import db  # noqa: E402
+from rateattest.attestation import AttestationError, build_report, facts_for_summary, render_html, sign_report  # noqa: E402
+from rateattest.handoff import build_case_file, verify_case_file  # noqa: E402
+from insurer_sim.release_tests import SPEC_CASES, run_release_tests  # noqa: E402  (the insurer's own QA, for the HDFC demo)
 from rateattest.cases import TRANSITIONS, CaseError, CaseManager  # noqa: E402
 from insurer_sim.sales_agent import run_turn  # noqa: E402  (the insurer's AI sales agent, for the Quote Gate demo)
 from rateattest.evidence import EvidenceLog, verify_evidence  # noqa: E402
 from rateattest.gate import check_quote  # noqa: E402
 from rateattest.ingest import load_export  # noqa: E402
 from rateattest.llm import LLM, LLMError, proxy_usage, usage_summary  # noqa: E402
-from rateattest.narrate import letter_for_policy, summarise_case  # noqa: E402
+from rateattest.narrate import letter_for_policy, summarise_attestation, summarise_case  # noqa: E402
 from rateattest.rulebook import load_rulebook  # noqa: E402
 from rateattest.run import investigate_run, run_check, sign_off_all  # noqa: E402
 from rateattest.schemas import Result, RuleStatus  # noqa: E402
@@ -179,8 +182,11 @@ def money(x) -> str:
 def page_home(conn):
     st.title("RateAttest")
     st.markdown(
-        "**Independent proof that every premium charged matches the approved rate**, and a controlled path to "
-        "fix and refund when it doesn't. This prototype runs the real engine on three synthetic insurance books "
+        "**Independent evidence that every premium charged matches what was approved**, for whoever signs the "
+        "pricing attestation: the CRO, compliance or internal audit. When a premium doesn't match, RateAttest finds "
+        "everyone affected, works out what is owed, hands the case to remediation and checks that the fix held. "
+        "It sits beside the insurer's pricing and core systems, shares no code with them and only reads their "
+        "exports. This prototype runs the real engine on three synthetic insurance books "
         "(an Indian loan-linked credit product, a California motor product, and Indian individual health "
         "renewals) with planted errors modelled on real enforcement cases, including the IRDAI rules that capped "
         "senior citizens' renewal increases at 10% and limit early collection of renewal premium.")
@@ -199,12 +205,16 @@ def page_home(conn):
 1. **Rule Book**: see each approved rule with its source page. Try the **AI Source Reader**: it reads a filed PDF live
    and drafts the rules; the engine checks the draft against the document's own worked example.
 2. **Attestation board**: every transaction gets exactly one of *Verified*, *Discrepancy* or *Unable to Verify*.
+   **Attestation report**: the one page the CRO or compliance signs, with the evidence behind it.
+   **HDFC-style demo**: the insurer's own tests pass, yet customers pay an unfiled 70% loading. See RateAttest catch it.
 3. **Why this premium?**: pick any transaction and see the step-by-step recalculation with the rule behind each step.
 4. **Cases**: six root causes found automatically. Walk a case through review, refund worksheet, approval by a
-   *different* person, fix and verification. Ask the AI for a plain-English summary or a customer letter.
+   *different* person, fix and verification. Ask the AI for a plain-English summary or a customer letter. Hand the
+   case to a remediation firm as a signed, verifiable case file.
 5. **Evidence**: verify the tamper-evident record, then tamper with a result and watch the check catch it.
 6. **Quote Gate**: chat with an insurer's AI sales agent. Before it may confirm a price it must ask RateAttest, which
    blocks a quote carrying an unfiled loading.
+7. **Where RateAttest fits**: what pricing, core and remediation tools already do, and the gap RateAttest fills.
 """)
     st.info("Your workspace is private to this browser session. The demo starts with the check already run "
             f"(engine time on this server: {base.get('run_seconds', 'cached')} s). You can also start from scratch.")
@@ -544,6 +554,27 @@ def page_cases(conn):
     with st.expander("Event log (append-only)"):
         st.dataframe([{k: e[k] for k in ("seq", "at", "actor", "action", "from_state", "to_state", "note")}
                       for e in cm.events(cid)], hide_index=True, use_container_width=True)
+    st.subheader("Hand off to remediation")
+    st.caption("RateAttest finds everyone affected and what is owed. Paying them at scale is the work of a remediation "
+               "team or firm (for example Deloitte, Genpact or Broadridge). The case file gives them the case, every "
+               "affected transaction, the refund worksheet, the rules and the evidence, signed so they can prove "
+               "nothing changed on the way, without access to RateAttest.")
+    h1, h2 = st.columns([2, 1])
+    exporter = h1.text_input("Exported by", key=f"exp_{cid}", placeholder="e.g. ravi.analyst")
+    if h2.button("Build the case file", disabled=not exporter.strip(), key=f"hand_{cid}"):
+        data, receipt = build_case_file(conn, cid, exporter)
+        st.session_state[f"pack_{cid}"] = (data, receipt, verify_case_file(data))
+    if f"pack_{cid}" in st.session_state:
+        data, receipt, problems = st.session_state[f"pack_{cid}"]
+        st.success(f"Case file ready ({len(data) / 1024:,.0f} KB). Export logged and signed by {receipt['signer']} as "
+                   f"evidence record #{receipt['seq']}. Receiver's check: "
+                   f"{'all files match the signed manifest' if not problems else '; '.join(problems)}.")
+        if not case.worksheet:
+            st.caption("No refund worksheet yet: the pack says so. Prepare and approve one first to hand over refunds.")
+        elif case.state not in ("remediation_approved", "fix_reported", "verification_passed", "verification_failed", "closed"):
+            st.caption("The refund worksheet is in the pack marked 'draft, not approved'.")
+        st.download_button("Download the case file (zip)", data, file_name=f"{cid}_case_file.zip",
+                           mime="application/zip", key=f"dl_{cid}")
 
 
 def page_evidence(conn):
@@ -710,15 +741,201 @@ def _gate_panel(turn: dict) -> None:
                    (f" Notes: {'; '.join(turn['notes'])}" if turn["notes"] else ""))
 
 
+def page_attest(conn):
+    st.title("Attestation report")
+    st.markdown(
+        "Regulators ask a named senior person to attest that customers paid what was approved. In its review of "
+        "general insurance pricing attestations, the UK FCA found that **only 11 of 66 firms** had records meeting "
+        "its expectations. This page turns a RateAttest run into that evidence: one page, computed by code, signed "
+        "by someone other than its preparer, and written into the evidence chain.")
+    run_id = st.session_state.get("run_id")
+    if not run_id:
+        st.info("Run the check first (Attestation board).")
+        return
+    a, b = st.columns([2, 1])
+    prep = a.text_input("Prepared by", "ravi.analyst")
+    if b.button("Prepare the report from this run", disabled=not prep.strip()):
+        with st.spinner("Collecting results, cases and re-verifying the evidence chain..."):
+            try:
+                st.session_state.att = {"report": build_report(conn, run_id, prep), "sig": None}
+            except AttestationError as exc:
+                st.error(str(exc))
+    att = st.session_state.get("att")
+    if not att or att["report"]["run_id"] != run_id:
+        return
+    rep, sig = att["report"], att["sig"]
+    t = rep["totals"]
+    {"no exceptions": st.success, "with exceptions": st.warning, "cannot attest": st.error}[rep["opinion"]](
+        f"**Attestation {rep['opinion']}.** {rep['statement']}")
+    c = st.columns(4)
+    c[0].metric("Transactions", f"{t['transactions']:,}")
+    c[1].metric("Verified", f"{t['verified']:,}")
+    c[2].metric("Discrepancy", f"{t['discrepancy']:,}")
+    c[3].metric("Unable to Verify", f"{t['unable_to_verify']:,}")
+    st.dataframe([{"Product": p["product_id"], "Period": f"{p['period'][0]} to {p['period'][1]}",
+                   "Verified": p["verified"], "Discrepancy": p["discrepancy"], "Unable to Verify": p["unable_to_verify"],
+                   "Charged above approved": f"{p['currency']} {money(p['overcharged'])}"} for p in rep["products"]],
+                 hide_index=True, use_container_width=True)
+    st.markdown("**Exceptions**\n" + "\n".join(f"- {x}" for x in rep["exceptions"]))
+    st.dataframe([{"Case": x["case_id"], "Cause": x["cause"], "Since": x["onset"], "Policies": x["policies"],
+                   "State": x["state"], "Refund worksheet": (f"{x['currency']} {money(x['refund_in_worksheet'])}"
+                   + (" approved" if x["worksheet_approved"] else " draft")) if x["refund_in_worksheet"] else "not yet"}
+                  for x in rep["cases"]], hide_index=True, use_container_width=True)
+    ev = rep["evidence"]
+    st.caption(f"Evidence: {ev['records']:,} records re-verified, {ev['problems']} problems. Chain head "
+               f"#{ev['chain_head_seq']} {ev['chain_head_hash'][:16]}... Report SHA-256 {rep['report_hash'][:16]}...")
+
+    st.subheader("Note for the board (AI draft, live)")
+    if st.button("Draft a plain-English note for the board risk committee") and ai_budget_ok():
+        st.session_state.ai_calls += 1
+        with st.spinner("Asking the model..."):
+            st.session_state.att_note = summarise_attestation(facts_for_summary(rep), llm_for_session(conn))
+    if "att_note" in st.session_state:
+        d = st.session_state.att_note
+        st.markdown(f"*{'Written by ' + d.provider if d.by_model else 'Template'}; every number checked against "
+                    "the report by code.*")
+        st.text(d.text)
+        if d.note:
+            st.caption(d.note)
+
+    st.subheader("Sign the attestation")
+    if sig:
+        st.success(f"Attested by {sig['attested_by']} ({sig['attester_role']}) at {sig['attested_at']}. Ed25519 "
+                   f"signature in evidence record #{sig['seq']}.")
+    else:
+        s1, s2, s3 = st.columns([2, 2, 1])
+        who = s1.text_input("Your name", placeholder="e.g. anita.cro")
+        role = s2.selectbox("Role", ["Chief Risk Officer", "Chief Compliance Officer", "Head of Internal Audit",
+                                     "Appointed Actuary"])
+        if s3.button("Sign", disabled=not who.strip()):
+            try:
+                att["sig"] = sign_report(conn, rep, who, role)
+                st.rerun()
+            except AttestationError as exc:
+                st.error(str(exc))
+        st.caption("The preparer cannot sign, and signing is refused if the evidence chain fails verification "
+                   "(try tampering on the Evidence page, then prepare and sign again).")
+    page = render_html(rep, sig)
+    d1, d2 = st.columns(2)
+    d1.download_button("Download the one-page report (HTML, print to PDF)", page,
+                       file_name=f"attestation_{run_id}.html", mime="text/html")
+    d2.download_button("Download the report data (JSON)", json.dumps({"report": rep, "signature": sig}, indent=2),
+                       file_name=f"attestation_{run_id}.json", mime="application/json")
+    with st.expander("Preview the page"):
+        import streamlit.components.v1 as components
+
+        components.html(page, height=900, scrolling=True)
+
+
+def page_hdfc(conn):
+    st.title("HDFC-style demo: the loading the insurer's own tests cannot see")
+    st.markdown(
+        "In the HDFC ERGO case, loan-linked cover sold through the bank was priced up to 70% above the filed rates "
+        "for years, until IRDAI ordered refunds. A wrong premium like this survives because the insurer's own "
+        "tests compare the calculator with its own configuration, so an unfiled loading counts as expected "
+        "behaviour. RateAttest asks a different question: **is this the premium that was approved?**")
+    book = [v for v in db.load_rule_versions(conn) if v.status == RuleStatus.SIGNED_OFF]
+    st.subheader("1. The insurer's release tests for the bank calculator")
+    tests = run_release_tests()
+    passed = sum(t.passed for t in tests)
+    st.success(f"{passed} of {len(tests)} tests passed. The release would ship.")
+    st.dataframe([{"Test": t.name, "Expected": t.expected, "Got": t.got, "Passed": t.passed} for t in tests],
+                 hide_index=True, use_container_width=True)
+    st.caption("These are the simulated insurer's tests (insurer_sim/release_tests.py). RateAttest never imports them.")
+
+    st.subheader("2. RateAttest checks the same quotes against the filed rate")
+    if not book:
+        st.warning("No signed-off rules in this workspace. Sign off the Rule Book first.")
+    else:
+        rows = []
+        for loan_type, tenure, amount, quoted in SPEC_CASES:
+            g = check_quote({"product_id": "A-LOAN", "jurisdiction": "IN", "term_start": date.today().isoformat(),
+                             "channel": "bank", "attributes": {"loan_type": loan_type, "tenure_months": str(tenure),
+                                                               "sum_insured": str(amount)},
+                             "quoted_premium": str(quoted)}, book)
+            rows.append({"Loan": f"{loan_type}, {tenure} months, Rs {amount:,}", "Bank calculator": money(quoted),
+                         "Approved (filed)": money(g.approved_premium), "Difference": money(g.difference),
+                         "Quote Gate": g.decision.upper(), "Rule": g.rule_version_id})
+        blocked = sum(r["Quote Gate"] == "BLOCK" for r in rows)
+        st.error(f"{blocked} of {len(rows)} quotes blocked: the bank calculator charges more than the filed rate.")
+        st.dataframe(rows, hide_index=True, use_container_width=True)
+        st.caption("Home loans carry no loading, so that quote is allowed. Same engine as the after-the-fact check; "
+                   "no language model in the decision.")
+
+    st.subheader("3. On the premiums already charged")
+    case = None
+    if _has(conn, "cases"):
+        case = conn.execute("SELECT case_id, run_id, finding_json, state FROM cases WHERE pattern='unfiled_loading' "
+                            "ORDER BY case_id DESC LIMIT 1").fetchone()
+    if not case:
+        st.info("Run the check (Attestation board) to see the historical case.")
+    else:
+        f = json.loads(case["finding_json"])
+        ids = f["transaction_ids"]
+        over = sum((Decimal(r[0]) for r in conn.execute(
+            "SELECT difference FROM results WHERE run_id=? AND result='Discrepancy' AND transaction_id IN "
+            "(SELECT value FROM json_each(?))", (case["run_id"], json.dumps(ids)))), Decimal(0))
+        c = st.columns(4)
+        c[0].metric("Transactions", f"{len(ids):,}")
+        c[1].metric("Policies", f"{f['policies']:,}")
+        c[2].metric("Since", f["onset"])
+        c[3].metric("Charged above approved", f"Rs {over:,.0f}")
+        st.write(f"**Found automatically:** {f['headline']}. **Who:** {f['segment_text']}. Case {case['case_id']} "
+                 f"is `{case['state']}`.")
+        st.markdown(
+            "- **Cases & remediation**: walk this case to a refund worksheet approved by a second person, hand it "
+            "to a remediation firm as a signed case file, then verify the fix. After the reported fix, 44 "
+            "security-loan policies are still overcharged, so the case cannot close.\n"
+            "- **Quote Gate**: chat with the insurer's AI sales agent, which must ask the gate before it confirms "
+            "a price.\n- **Attestation report**: the case appears as an exception on the page the CRO signs.")
+
+
+FIT = [
+    ("Akur8", "Pricing and rate-making platform for actuaries: builds and tests rates before they go live.",
+     "Whether each customer was actually charged that approved rate after go-live."),
+    ("Earnix", "Pricing and rating engine; its monitoring watches the pricing models for performance and drift.",
+     "An independent recalculation of charged premiums against the filed rate."),
+    ("Duck Creek", "Core policy and billing suite; billing reconciliation matches payments to invoices.",
+     "Whether the invoiced premium was the approved one."),
+    ("Guidewire", "Core policy and billing system that calculates and charges the premium.",
+     "It cannot independently check itself: a wrong configuration is in both the price and any self-check."),
+    ("Remediation firms (e.g. Deloitte, Genpact, Broadridge)",
+     "Run customer remediation programmes: tracing, letters, payments.",
+     "Finding the problem and everyone affected first. RateAttest hands them the signed case file."),
+    ("Internal and external audit", "Sample transactions and review controls, usually months or years later.",
+     "Every transaction, every run, with the cause and the start date."),
+]
+
+
+def page_fit(conn):
+    st.title("Where RateAttest fits")
+    st.markdown("Pricing tools help insurers **build** the right price, and core systems **charge** it. RateAttest "
+                "gives whoever signs the attestation **independent evidence** that customers were charged what was "
+                "approved, and it goes on until the fix is verified.")
+    st.dataframe([{"Tool": n, "What it does": d, "What it leaves out": g} for n, d, g in FIT],
+                 hide_index=True, use_container_width=True)
+    st.markdown("**RateAttest:** recalculates every charged premium from the signed-off filed rules, with no code or "
+                "configuration shared with the systems that set or charge the price. It finds the cause, the segment "
+                "and the start date, works out every refund, hands the case to remediation, checks the fix held, and "
+                "produces the one page the CRO signs. It runs before binding too (Quote Gate).")
+    st.info("**Why it matters:** in its 2022 review of general insurance pricing attestations, the UK FCA found that "
+            "only 11 of 66 firms had attestation records that met its expectations "
+            "([FCA multi-firm review](https://www.fca.org.uk/publications/multi-firm-reviews/general-insurance-pricing-attestation)).")
+    st.caption("Vendor descriptions are summarised from their public product pages (Dec 2026); they are not the "
+               "vendors' own words and not endorsed by them.")
+
+
 PAGES = {
     "Start here": page_home, "Rule Book & AI Source Reader": page_rules, "Attestation board": page_board,
+    "Attestation report": page_attest, "HDFC-style demo": page_hdfc,
     "Why this premium?": page_why, "Cases & remediation": page_cases, "Evidence": page_evidence,
-    "Quote Gate": page_gate, "Scorecard": page_score, "AI usage": page_ai_usage,
+    "Quote Gate": page_gate, "Where RateAttest fits": page_fit, "Scorecard": page_score, "AI usage": page_ai_usage,
 }
 
 conn = session_db()
 with st.sidebar:
     st.markdown("### RateAttest")
     choice = st.radio("Go to", list(PAGES), label_visibility="collapsed")
-    st.caption("Synthetic data only. Prototype for the Flarre AI Innovation Challenge 2026.")
+    st.caption("Independent evidence that every premium charged matches what was approved. Synthetic data only. "
+               "Prototype for the Flarre AI Innovation Challenge 2026.")
 PAGES[choice](conn)

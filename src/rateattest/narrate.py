@@ -103,3 +103,19 @@ def _draft(facts: dict, system: str, purpose: str, llm: LLM | None, template: st
         return Draft(template, False, reply.provider, bad,
                      f"model text had numbers not in the facts ({', '.join(bad)}); template used")
     return Draft(reply.text, True, reply.provider, [])
+
+
+BOARD_SYSTEM = (
+    "You write a short note to an insurer's board risk committee about a premium attestation report. Use ONLY the "
+    "facts given. Do not compute, round, estimate or add any number that is not in the facts. Do not give the "
+    "attestation opinion yourself and do not recommend signing or not signing: state the opinion given in the facts. "
+    "Plain English, 3 to 5 sentences."
+)
+
+
+def summarise_attestation(facts: dict, llm: LLM | None) -> Draft:
+    template = (f"{facts['transactions checked']} premium transactions were checked: {facts['verified']} verified, "
+                f"{facts['discrepancy']} discrepancies, {facts['unable to verify']} unable to verify. "
+                f"Opinion: attestation {facts['opinion']}. Open cases: {facts['open cases']} "
+                f"({facts['causes of open cases']}). Evidence chain: {facts['evidence chain']}.")
+    return _draft(facts, BOARD_SYSTEM, "attestation_summary", llm, template)

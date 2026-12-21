@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 GENESIS = "0" * 64
 SYSTEM_SIGNER = "rateattest"
+RESULT_COLUMNS = ("result", "reason_code", "premium_charged", "expected_premium", "difference")
 SIGNED_CASE_ACTIONS = {"approve_remediation", "dismiss", "close", "confirm_cause"}
 
 EVIDENCE_SCHEMA = """
@@ -245,6 +246,15 @@ def verify_evidence(conn: sqlite3.Connection) -> tuple[int, list[EvidenceProblem
             p("stored case event differs from the evidence" if ref in events else "case event missing")
         prev = r["record_hash"]
 
+    flagged = {p.ref for p in problems if p.kind == "result"}  # one problem per result is enough
+    # The summary columns of each result (what reports and screens read) must say what the vouched-for JSON says.
+    for r in conn.execute("SELECT run_id, transaction_id, result, reason_code, premium_charged, expected_premium, "
+                          "difference, content_json FROM results"):
+        j = json.loads(r["content_json"])
+        bad = [k for k in RESULT_COLUMNS if str(j.get(k)) != str(r[k])]
+        if bad and f"{r['run_id']}/{r['transaction_id']}" not in flagged:
+            problems.append(EvidenceProblem(None, "result", f"{r['run_id']}/{r['transaction_id']}",
+                                            f"stored {', '.join(bad)} differs from the vouched-for result"))
     for ref in sorted(set(results) - seen_results):
         problems.append(EvidenceProblem(None, "result", ref, "result not covered by the evidence log"))
     return len(rows), problems
