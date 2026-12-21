@@ -14,10 +14,10 @@ Code does everything else: the calculator, the gate call, and what the agent is 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -66,7 +66,7 @@ def _word_reply(facts: dict, llm, template: str) -> tuple[str, bool, str]:
     try:
         reply = llm.complete(REPLY_SYSTEM, "Facts:\n" + "\n".join(f"- {k}: {v}" for k, v in facts.items()),
                              purpose="agent_reply", max_tokens=2048)
-    except Exception as exc:  # LLMError or network
+    except Exception as exc:  # noqa: BLE001  insurer_sim cannot import RateAttest's LLMError
         return template, False, f"model unavailable ({exc}); template used"
     bad = sorted(_numbers(reply.text) - allowed)
     if bad:
@@ -111,7 +111,7 @@ def _extract(message: str, llm) -> tuple[Inputs, str, list[str]]:
         return Inputs(), "none", ["no language model configured: use the form"]
     try:
         data, reply = llm.complete_json(EXTRACT_SYSTEM, message, purpose="agent_intake", max_tokens=1024)
-    except Exception as exc:  # LLMError, bad JSON
+    except Exception as exc:  # noqa: BLE001  same reason: no RateAttest imports here
         return Inputs(), "none", [f"intake model failed: {exc}"]
     data = {k: (None if v in ("", "null", "None") else v) for k, v in data.items()}
     if isinstance(data.get("loan_type"), str):

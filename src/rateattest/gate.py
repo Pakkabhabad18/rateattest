@@ -21,12 +21,10 @@ Request: {"product_id", "jurisdiction", "term_start", "channel", "attributes": {
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timezone
-from decimal import Decimal
+from datetime import UTC, date, datetime
 
 from pydantic import Field
 
@@ -105,7 +103,7 @@ def check_quote(request: QuoteRequest | dict, rulebook: list[RuleVersion]) -> Ga
         trace=[{"step": s.step_no, "rule": s.rule_ref, "what": s.description,
                 "after": None if s.value_after is None else str(s.value_after)} for s in (trace.steps if trace else [])],
         rulebook_hash=h, request_hash=request_hash,
-        checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        checked_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
 
 
