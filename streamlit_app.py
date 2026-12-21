@@ -266,7 +266,8 @@ def page_rules(conn):
     st.caption("The model says **where** the rules are (which table, which column, which line); code copies **what** "
                "they say from the PDF's own cells, checks every cited number is printed where the model said, prices "
                "the document's worked example with the engine, and compares every cell with the signed-off Rule "
-               "Book. One repair round if anything fails. The draft is never used until a person signs it off.")
+               "Book. Two independent readers (Sarvam and Gemini); one repair round if anything fails. The draft "
+               "is never used until a person signs it off.")
     doc = st.selectbox("Filed document", list(DOCUMENTS))
     pdf_path = ROOT / "data" / "sources" / doc
     st.download_button("Download this PDF", pdf_path.read_bytes(), file_name=doc, mime="application/pdf")
@@ -275,19 +276,20 @@ def page_rules(conn):
         if llm is None:
             st.error("No AI key is configured on this server.")
             return
-        st.session_state.ai_calls += 2
-        with st.spinner("Reading the document: rules map, then worked examples (about a minute)..."):
+        with st.spinner("Reading the document: worked examples, then two independent rule maps (under a minute)..."):
             try:
                 res = read_source(pdf_path, DOCUMENTS[doc], llm, versions)
             except LLMError as exc:
                 st.error(f"Both AI providers failed: {exc}")
                 return
-        st.session_state.ai_calls += 2 if res.repaired else 0
+        st.session_state.ai_calls += len(res.stages)  # three model calls, five with the repair round
         st.success(f"Read {res.pages} pages in {res.seconds:.0f} s with {len(res.stages)} model calls"
                    f"{' (including one repair round)' if res.repaired else ''}.")
         st.dataframe([{"Stage": x.stage, "Model": f"{x.provider}/{x.model}", "Seconds": round(x.seconds, 1),
                        "Tokens": x.tokens, "Format problems": "; ".join(x.errors[:3])} for x in res.stages],
                      hide_index=True, use_container_width=True)
+        for n in res.notes:
+            st.info(f"Code corrected an unambiguous slip (check it at sign-off): {n}")
         if res.errors:
             st.error("Problems left after the repair round (a reviewer must fix these; nothing was guessed):")
             for e in res.errors:
