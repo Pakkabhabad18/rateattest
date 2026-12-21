@@ -18,7 +18,7 @@
 const SARVAM_URL = 'https://api.sarvam.ai/v1/chat/completions';
 const GEMINI_URL = (m) => `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`;
 const SARVAM_MODELS = ['sarvam-105b', 'sarvam-m'];
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];  // 2.5 is closed to new users (Google, Dec 2026)
 const MAX_BODY = 400_000; // bytes; the largest document prompt is well under this
 const TIMEOUT_MS = 170_000;
 

@@ -131,7 +131,7 @@ class LLM:
         self.sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
         self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.sarvam_model = os.environ.get("SARVAM_MODEL", "sarvam-105b")
-        self.gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.proxy = os.environ.get("RATEATTEST_AI_PROXY", "").strip().rstrip("/")
 
     @property
@@ -198,10 +198,11 @@ class LLM:
                         time.time() - t0)
 
     def complete(self, system: str, user: str, purpose: str, want_json: bool = False,
-                 max_tokens: int = 4096) -> LLMReply:
-        """Try Sarvam, then Gemini. Raises LLMError if neither is configured or both fail."""
+                 max_tokens: int = 4096, prefer: str | None = None) -> LLMReply:
+        """Try Sarvam, then Gemini (or `prefer` first). Raises LLMError if neither is configured or both fail."""
         errors = []
-        for name in self.available:
+        order = sorted(self.available, key=lambda n: n != prefer) if prefer else self.available
+        for name in order:
             call = self._sarvam if name == "sarvam" else self._gemini
             model = self.sarvam_model if name == "sarvam" else self.gemini_model
             t0 = time.time()
@@ -218,8 +219,9 @@ class LLM:
             raise LLMError("no language model configured: set SARVAM_API_KEY or GEMINI_API_KEY")
         raise LLMError("; ".join(errors))
 
-    def complete_json(self, system: str, user: str, purpose: str, max_tokens: int = 8192) -> tuple[dict, LLMReply]:
-        reply = self.complete(system, user, purpose, want_json=True, max_tokens=max_tokens)
+    def complete_json(self, system: str, user: str, purpose: str, max_tokens: int = 8192,
+                      prefer: str | None = None) -> tuple[dict, LLMReply]:
+        reply = self.complete(system, user, purpose, want_json=True, max_tokens=max_tokens, prefer=prefer)
         return _json_from(reply.text), reply
 
 
