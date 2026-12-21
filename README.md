@@ -141,6 +141,22 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
    On every generated transaction the engine gives the same approved premium, and it refuses
    exactly the transactions the answer key marks as Unable to Verify.
 
+## How this was built
+
+I used Claude Code as a pair programmer for most of the code and for drafting documents. I set the
+design, the scope, the rules (no language model in money calculations, independence from the pricing
+system) and the tests, and I reviewed the output. The commit history shows this openly: commits made
+with Claude carry a `Co-Authored-By` line.
+
+Three decisions shaped the code:
+
+- **AI points, code copies.** Source Reader v1 had the model retype every rate from the PDF. In v2 the
+  model only says where each number is, and code copies it from that place.
+- **Independence is a test.** `tests/test_independence.py` fails if `src/rateattest` ever imports the
+  simulated insurer or refers to its settings or the answer key.
+- **22 hand-worked premiums.** `tests/test_hand_worked.py` shows the arithmetic next to each one, and
+  the engine must match all of them exactly.
+
 ## Current score (seed 2026, the live demo's run: 41,012 transactions, 3 books)
 
 | Metric | Result |
