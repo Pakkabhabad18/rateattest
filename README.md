@@ -135,11 +135,27 @@ cancellation row shows the premium the insurer kept (pro rata by days). `term_en
 
 ## How we know the engine is right
 
-1. `tests/test_hand_worked.py`: 22 premiums worked out by hand from the filed tables (arithmetic in
+1. `tests/test_hand_worked.py`: 22 premiums worked out step by step from the filed tables (arithmetic in
    the comments). The engine matches every one to the last digit.
 2. `tests/test_engine_crosscheck.py`: the simulated insurer prices with its own separately written code.
    On every generated transaction the engine gives the same approved premium, and it refuses
    exactly the transactions the answer key marks as Unable to Verify.
+
+## How this was built
+
+I used Claude for most of the code, for research and for drafting documents. I chose the problem and
+set the rules for the build: no language model in money calculations, independence from the pricing
+system, and a person approving every refund. The commit history shows this openly: commits made with
+Claude carry a `Co-Authored-By` line.
+
+Three decisions shaped the code:
+
+- **AI points, code copies.** Source Reader v1 had the model retype every rate from the PDF. In v2 the
+  model only says where each number is, and code copies it from that place.
+- **Independence is a test.** `tests/test_independence.py` fails if `src/rateattest` ever imports the
+  simulated insurer or refers to its settings or the answer key.
+- **22 worked premiums.** `tests/test_hand_worked.py` writes the arithmetic next to each one, so anyone
+  can redo it with a calculator, and the engine must match all of them exactly.
 
 ## Current score (seed 2026, the live demo's run: 41,012 transactions, 3 books)
 
@@ -176,7 +192,7 @@ on 7,786. The app shows this figure under each refund worksheet (synthetic data)
 
 - **HDFC-style case (Book A):** worksheet Rs 1,47,76,790 prepared by one person; the same person is blocked
   from approving; a second person approves. After the reported fix (1 Oct 2025), the forward check finds
-  44 security-loan policies still loaded, and the refund check finds the missed, short, duplicate and
+  44 of 239 new transactions still loaded, all on security loans, and the refund check finds the missed, short, duplicate and
   unlisted payments. The case cannot close.
 - **Sompo-style case (Book B):** fix on 1 Dec 2024, forward check passes, all 888 refunds reconcile; the
   approver closes the case. Every action is in an append-only event log.
