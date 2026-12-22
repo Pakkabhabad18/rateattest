@@ -1,4 +1,4 @@
-"""22 premiums worked out by hand from the filed tables. The engine must match every one exactly.
+"""22 premiums worked out step by step from the filed tables. The engine must match every one exactly.
 
 This is the answer to "how do you know the engine is right?". Each case shows its arithmetic so
 anyone can redo it with a calculator.

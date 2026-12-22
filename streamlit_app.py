@@ -190,6 +190,31 @@ def reason_text(code: str) -> str:
     return REASON_TEXT.get(code, code.replace("_", " "))
 
 
+FIELD_LABELS = {
+    "loan_type": "loan type", "tenure_months": "loan tenure in months", "tenure_band": "tenure band",
+    "sum_insured_tier": "sum insured tier", "sum_insured": "sum insured", "driver_age": "driver age",
+    "age_band": "age band", "age_group": "age group", "score_band": "score band", "claims_3y": "claims in 3 years",
+    "multi_policy": "multi-policy", "prior_premium": "previous premium", "sale_channel": "sale channel",
+    "loan_amount": "loan amount", "txn_type": "transaction type", "txn_date": "transaction date",
+    "term_start": "policy start", "premium_collected_date": "collection date",
+}
+_FIELD_NAME = re.compile(r"\b(" + "|".join(sorted(FIELD_LABELS, key=len, reverse=True)) + r")\b")
+
+
+def plain_fields(text) -> str:
+    """Display only: export column names (loan_type) as words (loan type). Stored data keeps the column names."""
+    return _FIELD_NAME.sub(lambda m: FIELD_LABELS[m.group(1)], str(text))
+
+
+def plain_trace(trace: list[dict]) -> list[dict]:
+    return [{k: plain_fields(v) if isinstance(v, str) else v for k, v in row.items()} for row in trace]
+
+
+def plain_inputs(inputs) -> str:
+    items = inputs.items() if isinstance(inputs, dict) else vars(inputs).items()
+    return ", ".join(f"{plain_fields(k)}: {v if v is not None else 'not given'}" for k, v in items)
+
+
 def money(x) -> str:
     return f"{Decimal(str(x)):,.2f}" if x not in (None, "") else ""
 
@@ -544,7 +569,7 @@ def page_rules(conn):
         st.caption("PDF with selectable text (not a scan), up to 5 MB and 20 pages. Rate grids laid out as plain "
                    "columns read best. Tip: download a demo PDF, then upload it to see the same result.")
         pdf_up = st.file_uploader("Rate document (PDF)", type=["pdf"])
-        book = st.selectbox("Which export columns does it price?", ["Book A (loan_type, tenure_months, sum_insured)",
+        book = st.selectbox("Which export columns does it price?", ["Book A (loan type, tenure in months, sum insured)",
                                                                    "Book B (motor rating factors)"])
         cols = DOCUMENTS["bookA_filed_rate_schedule.pdf" if book.startswith("Book A") else "bookB_rate_manual_v1.pdf"]
         if pdf_up is None:
@@ -733,15 +758,15 @@ def page_why(conn):
     m[2].metric("Difference", cur_money(cur, r.get("difference")))
     m[3].metric("Customer (policy)", txn["policy_id"])
     if r.get("blocking_rule"):
-        st.write("**Rule that blocks it:**", r["blocking_rule"])
+        st.write("**Rule that blocks it:**", plain_fields(r["blocking_rule"]))
     for e in r.get("explanation", []):
         st.write("•", e)
     if r.get("missing"):
-        st.write("**Missing or invalid:**", ", ".join(r["missing"]), ". Nothing is guessed, so it cannot be verified.")
+        st.write("**Missing or invalid:**", plain_fields(", ".join(r["missing"])), ". Nothing is guessed, so it cannot be verified.")
     trace = db.load_trace(c, run_id, tid)
     if trace:
         with st.expander(f"How the approved premium is built ({trace.rule_version_id})", expanded=True):
-            st.dataframe([{"#": s.step_no, "Step": s.description, "Rule": s.rule_ref,
+            st.dataframe([{"#": s.step_no, "Step": plain_fields(s.description), "Rule": s.rule_ref,
                            "After": money(s.value_after) if s.value_after is not None else ""} for s in trace.steps],
                          hide_index=True, use_container_width=True,
                          column_config={"#": st.column_config.Column(width=40), "Step": st.column_config.Column(width=575),
@@ -757,7 +782,7 @@ def page_why(conn):
     if case:
         f = case.finding
         st.write(f"**{case.case_id}: {f['headline']}**")
-        st.write(f"Who: {f['segment_text']}. Since {f['onset']}. {f['policies']:,} customers (policies). "
+        st.write(f"Who: {plain_fields(f['segment_text'])}. Since {f['onset']}. {f['policies']:,} customers (policies). "
                  f"The pattern fits {f['segment_precision']:.0%} of these customers' premiums.")
         st.markdown("##### What happens next")
         st.write(f"Case state: **{stage_of(case.state)[1]}**. Next: "
@@ -848,7 +873,7 @@ def page_cases(conn):
         st.info("No cases.")
         return
     st.dataframe([{"Case": c.case_id, "Product": c.product_id, "Why flagged": c.finding["headline"].split(":")[0],
-                   "Who": c.finding["segment_text"], "Since": c.finding["onset"], "Customers": c.finding["policies"],
+                   "Who": plain_fields(c.finding["segment_text"]), "Since": c.finding["onset"], "Customers": c.finding["policies"],
                    "Status": stage_of(c.state)[1]} for c in cases], hide_index=True, use_container_width=True)
     ids = [c.case_id for c in cases]
     want = st.session_state.get("open_case")
@@ -878,7 +903,7 @@ def page_cases(conn):
         goto(EV, ev_ref=cid)
     if l3.button("Attestation report", use_container_width=True):
         goto(REP)
-    st.write(f"**Who:** {case.finding['segment_text']}. **Since:** {case.finding['onset']}. The suggested cause "
+    st.write(f"**Who:** {plain_fields(case.finding['segment_text'])}. **Since:** {case.finding['onset']}. The suggested cause "
              f"fits {case.finding['segment_precision']:.0%} of these customers' premiums; a reviewer confirms or rejects it.")
     who = st.text_input("Acting as (your name)", key=f"who_{cid}", placeholder="e.g. ravi.analyst")
     actions = next_actions(case.state)
@@ -1009,7 +1034,7 @@ def page_cases(conn):
                       for e in cm.events(cid)], hide_index=True, use_container_width=True)
     st.subheader("Hand off to remediation")
     st.caption("RateAttest finds everyone affected and what is owed. Paying them at scale is the work of a remediation "
-               "team or firm (for example Deloitte, Genpact or Broadridge). The case file gives them the case, every "
+               "team or firm (for example Deloitte or Broadridge). The case file gives them the case, every "
                "affected transaction, the refund worksheet, the rules and the evidence, signed so they can prove "
                "nothing changed on the way, without access to RateAttest.")
     h1, h2 = st.columns([2, 1])
@@ -1203,7 +1228,7 @@ def page_gate(conn):
                 {"allow": st.success, "block": st.error, "refer": st.warning}[out["decision"]](
                     f"**{out['decision'].upper()}**: {out['message']}")
                 if out["blocking_rule"]:
-                    st.write(f"**Rule:** {out['blocking_rule']}")
+                    st.write(f"**Rule:** {plain_fields(out['blocking_rule'])}")
                 st.json(out, expanded=False)
 
 
@@ -1271,10 +1296,10 @@ def _gate_quick(book) -> None:
             st.markdown("**A rating detail is missing,** so nothing can be priced. A person must complete it; nothing is guessed.")
         elif decision == "REVIEW":
             st.markdown("**Below the approved premium.** Not a customer harm, but a person should check it.")
-        st.write(f"**Why:** {why}  \n**Rule:** {rule}")
+        st.write(f"**Why:** {plain_fields(why)}  \n**Rule:** {plain_fields(rule)}")
         if not mode and g.trace:
             with st.expander("How the approved premium is built"):
-                st.dataframe(g.trace, hide_index=True, use_container_width=True)
+                st.dataframe(plain_trace(g.trace), hide_index=True, use_container_width=True)
 
 
 def _gate_panel(turn: dict) -> None:
@@ -1282,7 +1307,7 @@ def _gate_panel(turn: dict) -> None:
     head = {"CONFIRMED": "Gate allowed the price", "ON HOLD": "Gate blocked the price",
             "NEED DETAILS": "Gate not called: details missing"}[turn["status"]]
     with st.expander(f"Behind this reply: {head}"):
-        st.write(f"**Read from the message** (by {turn['extracted_by']}, checked by code): `{turn['inputs']}`")
+        st.write(f"**Read from the message** (by {turn['extracted_by']}, checked by code): {plain_inputs(turn['inputs'])}")
         if turn["calculator"]:
             st.write(f"**Bank calculator quoted:** {money(turn['calculator'])}"
                      f"{' (calculator with the unfiled loading)' if turn['buggy'] else ' (fixed calculator)'}")
@@ -1290,7 +1315,7 @@ def _gate_panel(turn: dict) -> None:
             show = {"allow": st.success, "block": st.error, "refer": st.warning}[g["decision"]]
             show(f"**Quote Gate: {g['decision'].upper()}.** {g['message']}")
             if g["blocking_rule"]:
-                st.caption(f"Rule: {g['blocking_rule']}")
+                st.caption(f"Rule: {plain_fields(g['blocking_rule'])}")
             st.json(g, expanded=False)
         st.caption(("Reply worded by the model; every number in it was checked against the facts code produced."
                     if turn["by_model"] else "Reply from the plain template.") +
@@ -1471,7 +1496,7 @@ def page_hdfc(conn):
         c[1].metric("Policies", f"{f['policies']:,}")
         c[2].metric("Since", f["onset"])
         c[3].metric("Charged above approved", f"Rs {over:,.0f}")
-        st.write(f"**Found automatically:** {f['headline']}. **Who:** {f['segment_text']}. Case {case['case_id']} "
+        st.write(f"**Found automatically:** {f['headline']}. **Who:** {plain_fields(f['segment_text'])}. Case {case['case_id']} "
                  f"is `{case['state']}`.")
         st.markdown(
             "- **Customer impact & fix**: walk this case to a refund worksheet approved by a second person, hand it "
@@ -1490,7 +1515,7 @@ FIT = [
      "Whether the invoiced premium was the approved one."),
     ("Guidewire", "Core policy and billing system that calculates and charges the premium.",
      "It cannot independently check itself: a wrong configuration is in both the price and any self-check."),
-    ("Remediation firms (e.g. Deloitte, Genpact, Broadridge)",
+    ("Remediation firms (e.g. Deloitte, Broadridge)",
      "Run customer remediation programmes: tracing, letters, payments.",
      "Finding the problem and everyone affected first. RateAttest hands them the signed case file."),
     ("Internal and external audit", "Sample transactions and review controls, usually months or years later.",
@@ -1590,16 +1615,16 @@ def page_play(conn):
             else:
                 label = {"allow": ("Verified", st.success), "block": ("Discrepancy", st.error),
                          "refer": ("Unable to Verify", st.warning)}[g.decision]
-                label[1](f"**{label[0]}**: {reason_text(g.reason_code)}. {g.message}")
+                label[1](f"**{label[0]}**: {reason_text(g.reason_code)}. {plain_fields(g.message)}")
                 m = st.columns(3)
                 m[0].metric("Charged", money(g.quoted_premium))
                 m[1].metric("Approved", money(g.approved_premium) if g.approved_premium else "n/a")
                 m[2].metric("Difference", money(g.difference) if g.difference else "n/a")
                 if g.trace:
                     st.markdown(f"**How the approved premium is built** ({g.rule_version_id}, signed off):")
-                    st.dataframe(g.trace, hide_index=True, use_container_width=True)
+                    st.dataframe(plain_trace(g.trace), hide_index=True, use_container_width=True)
                 if g.missing:
-                    st.write("Missing or invalid:", ", ".join(g.missing))
+                    st.write("Missing or invalid:", plain_fields(", ".join(g.missing)))
     with many:
         st.markdown("Upload a CSV in the insurer-export format. It is checked in a separate scratch workspace against "
                     "the signed-off reference Rule Book; the demo data is not touched. Start from a sample:")
@@ -1621,7 +1646,8 @@ def page_play(conn):
                 "| txn_date, term_start, term_end | YYYY-MM-DD | 2024-05-01 |\n| channel | text | bank |\n"
                 "| discounts_recorded | codes separated by \\|, may be empty | ONLINE\\|MULTI |\n"
                 "| premium_charged | number, no currency sign | 1530 |\n\n"
-                "Every other column is a rating detail (for Book A: loan_type, tenure_months, sum_insured). An empty "
+                "Every other column is a rating detail (for Book A: loan_type for the loan type, tenure_months for the tenure in months, "
+                "sum_insured for the sum insured). An empty "
                 "rating detail is allowed: that row comes out as Unable to Verify. CSV, UTF-8, up to 20,000 rows.")
         up = st.file_uploader("Your export (CSV, up to 20,000 rows)", type=["csv"], key=f"play_up{st.session_state.get('up_n', 0)}")
         if up is None:
@@ -1668,7 +1694,7 @@ def page_play(conn):
                         findings = investigate_run(pconn, s.run_id)
                         prog.progress(1.0, "Done.")
                         st.session_state.play_run = (s.run_id, round(time.time() - t0, 1), up.name if up else tmp.name,
-                                                     [(f.headline(), f.segment_text(), str(f.onset), f.policies)
+                                                     [(f.headline(), plain_fields(f.segment_text()), str(f.onset), f.policies)
                                                       for f, _ in findings])
                     except ValueError as exc:
                         st.session_state.pop("play_run", None)
